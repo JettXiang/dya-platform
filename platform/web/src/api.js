@@ -300,6 +300,12 @@ export const api = {
   cdpDeleteTerminal(id) {
     return request('/api/v1/cdp/terminals/' + id, { method: 'DELETE' })
   },
+  cdpRediscover(code) {
+    return request('/api/v1/cdp/terminals/' + encodeURIComponent(code) + '/rediscover', { method: 'POST' })
+  },
+  cdpAnnounce(body) {
+    return request('/api/v1/cdp/announce', { method: 'POST', body: JSON.stringify(body) })
+  },
   cdpStatus(terminalId) {
     return request('/api/v1/cdp/status' + (terminalId ? '?terminalId=' + encodeURIComponent(terminalId) : ''))
   },

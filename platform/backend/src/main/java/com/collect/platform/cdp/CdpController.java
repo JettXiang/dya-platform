@@ -39,11 +39,14 @@ public class CdpController {
 
     private final CdpClient cdpClient;
     private final CdpTerminalStore terminals;
+    private final CdpRediscoverService rediscoverService;
     private final ObjectMapper mapper;
 
-    public CdpController(CdpClient cdpClient, CdpTerminalStore terminals, ObjectMapper mapper) {
+    public CdpController(CdpClient cdpClient, CdpTerminalStore terminals,
+                         CdpRediscoverService rediscoverService, ObjectMapper mapper) {
         this.cdpClient = cdpClient;
         this.terminals = terminals;
+        this.rediscoverService = rediscoverService;
         this.mapper = mapper;
     }
 
@@ -137,6 +140,16 @@ public class CdpController {
             throw new IllegalArgumentException("终端不存在");
         }
         return Result.ok(Map.of("id", id, "deleted", true));
+    }
+
+    /**
+     * 终端换 IP 后重新发现：当前地址连不上时，扫它近期出现过的网段，
+     * 返回候选地址，前端弹框确认后再切换。
+     */
+    @PostMapping("/terminals/{code}/rediscover")
+    public Result<Map<String, Object>> rediscover(@PathVariable String code) {
+        Map<String, Object> terminal = resolve(code);
+        return Result.ok(rediscoverService.rediscover(terminal));
     }
 
     @GetMapping("/launcher")

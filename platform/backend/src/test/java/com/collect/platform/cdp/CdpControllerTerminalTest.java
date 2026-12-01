@@ -45,11 +45,14 @@ class CdpControllerTerminalTest {
     @Mock
     private CdpTerminalStore terminals;
 
+    @Mock
+    private CdpRediscoverService rediscoverService;
+
     private CdpController controller;
 
     @BeforeEach
     void setUp() {
-        controller = new CdpController(cdpClient, terminals, new ObjectMapper());
+        controller = new CdpController(cdpClient, terminals, rediscoverService, new ObjectMapper());
     }
 
     @AfterEach

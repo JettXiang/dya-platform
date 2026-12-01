@@ -407,6 +407,9 @@ function connect() {
       retryAllowed = false
       ElMessage.error(wsError.value)
       pushEvent(wsError.value, 'bad')
+      if (String(wsError.value).includes('无法连接采集终端')) {
+        tryRediscover()
+      }
     }
   }
   ws.onerror = () => {
@@ -435,6 +438,56 @@ function send(msg) {
   }
   ws.send(JSON.stringify(msg))
   return true
+}
+
+/* 终端换 IP 后自动重发现：连不上时扫它近期网段，唯一候选直接自动切换，多候选才让人选 */
+let lastRediscoverAt = 0
+
+async function tryRediscover() {
+  if (!terminalId.value) return
+  if (Date.now() - lastRediscoverAt < 5 * 60 * 1000) return
+  lastRediscoverAt = Date.now()
+  pushEvent('连不上终端，正在检查是不是换了 IP…')
+  let data
+  try {
+    const r = await api.cdpRediscover(terminalId.value)
+    data = (r && r.data) || {}
+  } catch (e) {
+    return
+  }
+  if (data.online) {
+    pushEvent('终端当前登记地址可连通，无需切换')
+    return
+  }
+  const list = data.candidates || []
+  if (!list.length) {
+    pushEvent('没有找到候选地址，请确认那台电脑的采集代理（9223）已启动', 'bad')
+    return
+  }
+  let host = String(list[0].host)
+  if (list.length > 1) {
+    // 多个候选可能串机，必须人工确认
+    try {
+      const r = await ElMessageBox.prompt(
+        `检测到多个候选：${list.map((c) => c.host).join('、')}，输入要切换的地址`,
+        '终端换了 IP',
+        { inputValue: host, confirmButtonText: '切换', cancelButtonText: '不用' })
+      host = String((r && r.value) || '').trim()
+      if (!host) return
+    } catch (e) {
+      return
+    }
+  }
+  try {
+    await api.cdpAnnounce({ code: terminalId.value, host, port: 9223 })
+    pushEvent(list.length > 1 ? `终端地址已切换为 ${host}，正在重连` : `检测到终端新地址 ${host}，已自动切换并重连`)
+    retryAllowed = true
+    retryDelay = 3000
+    await loadTerminals()
+    connect()
+  } catch (e) {
+    ElMessage.error('切换失败：' + e.message)
+  }
 }
 
 /* ============ 动作 ============ */

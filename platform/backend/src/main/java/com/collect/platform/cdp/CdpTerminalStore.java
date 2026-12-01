@@ -54,6 +54,7 @@ public class CdpTerminalStore {
                 INSERT INTO cdp_terminals (code, name, host, port, owner_code, douyin_account, note)
                 VALUES (?,?,?,?,?,?,?)
                 """, code, name, host, port, ownerCode, douyinAccount, note);
+        recordHost(code, host);
     }
 
     public Long findIdByCode(String code) {
@@ -66,6 +67,8 @@ public class CdpTerminalStore {
                 UPDATE cdp_terminals SET name = ?, host = ?, port = ?, owner_code = ?,
                        douyin_account = ?, note = ? WHERE id = ?
                 """, name, host, port, ownerCode, douyinAccount, note, id);
+        jdbc.queryForList("SELECT code FROM cdp_terminals WHERE id = ?", id).stream().findFirst()
+                .ifPresent(row -> recordHost(String.valueOf(row.get("code")), host));
     }
 
     public int delete(long id) {
@@ -78,6 +81,7 @@ public class CdpTerminalStore {
      */
     public boolean announce(String code, String host, int port, String name) {
         int n = jdbc.update("UPDATE cdp_terminals SET host = ?, port = ? WHERE code = ?", host, port, code);
+        recordHost(code, host);
         if (n > 0) {
             return false;
         }
@@ -94,7 +98,39 @@ public class CdpTerminalStore {
         }
     }
 
-    /** 按终端建一个只读 CDP 客户端（不复用全局默认端点）。 */    public CdpClient clientFor(Map<String, Object> terminal) {
+    /** 记录终端用过的地址，供换 IP 后重新发现。 */
+    public void recordHost(String code, String host) {
+        if (code == null || host == null || host.isBlank()) {
+            return;
+        }
+        jdbc.update("""
+                INSERT INTO cdp_terminal_hosts (code, host, seen_at) VALUES (?,?,NOW(3))
+                ON DUPLICATE KEY UPDATE seen_at = NOW(3)
+                """, code, host);
+    }
+
+    /** 该终端最近用过的地址，新的在前。 */
+    public List<String> recentHosts(String code, int limit) {
+        List<String> out = new java.util.ArrayList<>();
+        for (Map<String, Object> row : jdbc.queryForList(
+                "SELECT host FROM cdp_terminal_hosts WHERE code = ? ORDER BY seen_at DESC LIMIT ?", code, limit)) {
+            out.add(String.valueOf(row.get("host")));
+        }
+        return out;
+    }
+
+    /** 其他终端当前登记的地址，重新发现时要排除，避免串机。 */
+    public List<String> otherHosts(String code) {
+        List<String> out = new java.util.ArrayList<>();
+        for (Map<String, Object> row : jdbc.queryForList(
+                "SELECT host FROM cdp_terminals WHERE code <> ?", code)) {
+            out.add(String.valueOf(row.get("host")));
+        }
+        return out;
+    }
+
+    /** 按终端建一个只读 CDP 客户端（不复用全局默认端点）。 */
+    public CdpClient clientFor(Map<String, Object> terminal) {
         String host = String.valueOf(terminal.get("host"));
         int port = ((Number) terminal.get("port")).intValue();
         return new CdpClient(host, port, mapper);
