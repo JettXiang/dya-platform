@@ -77,7 +77,7 @@ async function doReconcile(result) {
     .then((x) => x.value).catch(() => null)
   if (!reason) return
   try {
-    await api.reconcileBatch(b.batch_no, { reason })
+    await api.reconcileBatch(b.batch_no, { result, reason })
     ElMessage.success('对账已记录')
     await refreshDetail()
     await load()

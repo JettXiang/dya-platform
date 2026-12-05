@@ -2,6 +2,7 @@ package com.collect.platform.video;
 
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
 
 import java.util.List;
 import java.util.Map;
@@ -139,16 +140,25 @@ public class VideoIngestService {
         return false;
     }
 
+    @Transactional
     public int save(List<Map<String, Object>> items, String collector, String sourceUrl) {
-        return save(items, collector, sourceUrl, null);
+        return doSave(items, collector, sourceUrl, null, null);
     }
 
+    @Transactional
     public int save(List<Map<String, Object>> items, String collector, String sourceUrl, String terminalCode) {
-        return save(items, collector, sourceUrl, terminalCode, null);
+        return doSave(items, collector, sourceUrl, terminalCode, null);
     }
 
+    @Transactional
     public int save(List<Map<String, Object>> items, String collector, String sourceUrl, String terminalCode,
                     String searchKeyword) {
+        return doSave(items, collector, sourceUrl, terminalCode, searchKeyword);
+    }
+
+    /** 同一批响应在一个事务里落库：视频与达人档案要么一起成功，要么一起回滚。 */
+    private int doSave(List<Map<String, Object>> items, String collector, String sourceUrl, String terminalCode,
+                       String searchKeyword) {
         if (items == null || items.isEmpty()) {
             return 0;
         }

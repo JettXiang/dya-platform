@@ -33,9 +33,12 @@ public class CdpProbe implements AutoCloseable {
         this.listener = listener;
     }
 
+    /** 复用同一个 HttpClient，避免每次探测都新建线程池。 */
+    private static final HttpClient HTTP = HttpClient.newHttpClient();
+
     public static CdpProbe open(String wsUrl, ObjectMapper mapper) throws Exception {
         Listener listener = new Listener();
-        WebSocket socket = HttpClient.newHttpClient()
+        WebSocket socket = HTTP
                 .newWebSocketBuilder()
                 .connectTimeout(java.time.Duration.ofSeconds(5))
                 .buildAsync(URI.create(wsUrl), listener)
@@ -120,7 +123,12 @@ public class CdpProbe implements AutoCloseable {
 
         @Override
         public void onError(WebSocket webSocket, Throwable error) {
-            // ignore
+            // 让等待中的调用立即失败，而不是干等 6 秒超时
+            CdpProbe probe = owner;
+            if (probe != null) {
+                probe.pending.values().forEach(f -> f.completeExceptionally(error));
+                probe.pending.clear();
+            }
         }
     }
 }

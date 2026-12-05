@@ -224,7 +224,20 @@ public class CdpController {
                     // 部分环境不支持置前，不影响后续操作
                 }
                 probe.call("Page.navigate", Map.of("url", "https://www.douyin.com/"));
-                Thread.sleep(2500);
+                // 等页面进入可交互状态（最多 3 秒），比固定睡 2.5 秒更快也更稳
+                long readyDeadline = System.currentTimeMillis() + 3000;
+                while (System.currentTimeMillis() < readyDeadline) {
+                    try {
+                        JsonNode ready = probe.call("Runtime.evaluate", Map.of(
+                                "expression", "document.readyState", "returnByValue", true));
+                        if ("complete".equals(ready.path("result").path("result").path("value").asText(""))) {
+                            break;
+                        }
+                    } catch (Exception ignore) {
+                        // 页面跳转期间执行上下文短暂不可用，继续等
+                    }
+                    Thread.sleep(250);
+                }
                 JsonNode hit = probe.call("Runtime.evaluate", Map.of(
                         "expression", LOGIN_CLICK_JS, "returnByValue", true));
                 String clicked = hit.path("result").path("result").path("value").asText("");

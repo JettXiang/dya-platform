@@ -22,8 +22,22 @@ public class ScheduleService {
     public void upsert(Map<String, Object> body) {
         String date = String.valueOf(body.get("date"));
         String accountCode = String.valueOf(body.get("accountCode"));
-        String status = String.valueOf(body.get("status"));
+        Object rawStatus = body.get("status");
+        String status = rawStatus == null || String.valueOf(rawStatus).isBlank()
+                ? null : String.valueOf(rawStatus).trim();
+        if (status != null && !"work".equals(status) && !"leave".equals(status) && !"vacation".equals(status)) {
+            throw new IllegalArgumentException("排班状态只能是 work / leave / vacation");
+        }
         Long accountId = repo.findAccountId(accountCode);
-        repo.upsert(accountId, LocalDate.parse(date), status, body.get("note"));
+        if (accountId == null) {
+            throw new IllegalArgumentException("账号不存在：" + accountCode);
+        }
+        LocalDate day;
+        try {
+            day = LocalDate.parse(date);
+        } catch (java.time.format.DateTimeParseException ex) {
+            throw new IllegalArgumentException("日期格式应为 yyyy-MM-dd");
+        }
+        repo.upsert(accountId, day, status, body.get("note"));
     }
 }

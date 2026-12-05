@@ -131,9 +131,10 @@ async function removeWord(row) {
 
 function trendType(v) {
   if (!v) return 'info'
-  if (v === '新增' || v === '明显上涨') return 'success'
-  if (v === '明显下滑' || v.startsWith('-')) return 'danger'
-  return 'success'
+  const s = String(v)
+  if (s === '新增' || s === '明显上涨') return 'success'
+  if (s === '明显下滑' || s.startsWith('-')) return 'danger'
+  return 'info'
 }
 
 /* ============ 新词提交与审批 ============ */

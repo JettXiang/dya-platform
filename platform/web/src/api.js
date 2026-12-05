@@ -90,7 +90,10 @@ async function request(path, options = {}) {
   const headers = { 'Content-Type': 'application/json', ...(options.headers || {}) }
   const token = getToken()
   if (token) headers.Authorization = 'Bearer ' + token
-  const res = await fetch(path, { ...options, headers })
+  const opts = { ...options, headers }
+  // 默认 20 秒超时：接口挂起时不会让页面 loading 永远转圈
+  if (!opts.signal) opts.signal = AbortSignal.timeout(20000)
+  const res = await fetch(path, opts)
   const text = await res.text()
   let body = {}
   try {
@@ -123,11 +126,13 @@ async function request(path, options = {}) {
 
 async function downloadFile(path, fallbackName) {
   const token = getToken()
-  let res = await fetch(path, { headers: token ? { Authorization: 'Bearer ' + token } : {} })
+  const authHeaders = token ? { Authorization: 'Bearer ' + token } : {}
+  const timeout = () => AbortSignal.timeout(120000)
+  let res = await fetch(path, { headers: authHeaders, signal: timeout() })
   if (res.status === 401) {
     if (await refreshAccessToken()) {
       const fresh = getToken()
-      res = await fetch(path, { headers: fresh ? { Authorization: 'Bearer ' + fresh } : {} })
+      res = await fetch(path, { headers: fresh ? { Authorization: 'Bearer ' + fresh } : {}, signal: timeout() })
     }
   }
   if (res.status === 401) {
@@ -319,6 +324,22 @@ export const api = {
     return request('/api/v1/cdp/douyin/login', {
       method: 'POST',
       body: JSON.stringify({ terminalId })
+    })
+  },
+  /* 下滑驱动：循环在后端跑，页面只负责启停和看状态 */
+  cdpDriverStatus(terminalId, slot) {
+    return request('/api/v1/cdp/driver/' + encodeURIComponent(terminalId) + '/' + encodeURIComponent(slot))
+  },
+  cdpDriverStart(terminalId, slot, keyword) {
+    return request('/api/v1/cdp/driver/' + encodeURIComponent(terminalId) + '/' + encodeURIComponent(slot) + '/start', {
+      method: 'POST',
+      body: JSON.stringify({ keyword: keyword || '' })
+    })
+  },
+  cdpDriverStop(terminalId, slot, reason) {
+    return request('/api/v1/cdp/driver/' + encodeURIComponent(terminalId) + '/' + encodeURIComponent(slot) + '/stop', {
+      method: 'POST',
+      body: JSON.stringify({ reason: reason || '' })
     })
   },
   dailyTasks(date) {

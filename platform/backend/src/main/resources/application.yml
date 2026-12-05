@@ -55,6 +55,22 @@ app:
     # 本机 Chrome 的远程调试端口（容器内经 host.docker.internal 访问 Windows 宿主）
     host: ${CDP_HOST:host.docker.internal}
     port: ${CDP_PORT:9222}
+    driver:
+      # 下滑循环下沉到后端的总开关
+      enabled: ${CDP_DRIVER_ENABLED:true}
+      feed-interval-ms: 1800
+      search-base-interval-ms: 3600
+      search-max-interval-ms: 8000
+      search-max-duration-ms: 300000
+      switch-search-after: 30
+      switch-feed-after: 40
+      switch-cooldown-ms: 300000
+      no-progress-rotate-ms: 60000
+      auto-search-idle-ms: 180000
+      idle-stop-ms: 1800000
+      blocked-probe-ms: 8000
+      offline-backoff-start-ms: 5000
+      offline-backoff-max-ms: 60000
   worker:
     # 与 systemd TimeoutStartSec 对应的判定阈值
     timeout-start-sec: 240

@@ -60,6 +60,30 @@ public class SearchKeywordService {
         return out;
     }
 
+    /**
+     * 后端下滑驱动用：后台线程没有登录上下文，直接随机取一个可用词。
+     * exclude 是当前正在采集的词，尽量换一个不同的；词库为空返回 null。
+     */
+    public String pickForDriver(String exclude) {
+        for (int round = 0; round < 3; round++) {
+            for (Map<String, Object> row : repo.randomKeywords(3)) {
+                String word = text(row.get("keyword"));
+                if (word != null && !word.equals(exclude)) {
+                    return word;
+                }
+            }
+        }
+        return null;
+    }
+
+    /** 后端下滑驱动用：记一次词使用，不依赖登录上下文。 */
+    public void recordUseForDriver(String keyword, String code) {
+        if (keyword == null || keyword.isBlank()) {
+            return;
+        }
+        repo.recordUse(keyword, code);
+    }
+
     /* ================= 词库维护（管理员） ================= */
 
     public List<Map<String, Object>> list() {

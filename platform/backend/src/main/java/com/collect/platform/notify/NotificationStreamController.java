@@ -61,7 +61,7 @@ public class NotificationStreamController {
                 closed.set(true);
                 emitter.completeWithError(ex);
             }
-        }, 0, 5, TimeUnit.SECONDS);
+        }, 0, 10, TimeUnit.SECONDS);
 
         emitter.onCompletion(() -> stop(closed, task));
         emitter.onTimeout(() -> stop(closed, task));

@@ -152,23 +152,27 @@ public class IngestService {
                 req.isFinalChunk() ? 1 : 0, req.getChunkSeq(), req.getTotalCount(),
                 req.getTotalCount(), runId);
 
-        if (req.getItems() != null) {
+        if (req.getItems() != null && !req.getItems().isEmpty()) {
+            // 两条 SQL 批量化：50 条分片从 100 次往返降到 2 次
+            LocalDateTime now = LocalDateTime.now(ZONE);
+            List<Object[]> authorArgs = new ArrayList<>(req.getItems().size());
+            List<Object[]> sourceArgs = new ArrayList<>(req.getItems().size());
             for (IngestDtos.Item item : req.getItems()) {
-                jdbc.update("""
-                        INSERT INTO authors (sec_uid, has_mix, has_ai, first_collected_at, first_seen_run_id,
-                                             first_seen_clock_skew, last_collected_at)
-                        VALUES (?,?,?,?,?,?,?)
-                        ON DUPLICATE KEY UPDATE has_mix = VALUES(has_mix), has_ai = VALUES(has_ai),
-                                                last_collected_at = VALUES(last_collected_at)
-                        """,
-                        item.getSecUid(), item.isHasMix() ? 1 : 0, item.isHasAi() ? 1 : 0,
-                        LocalDateTime.now(ZONE), runId, clockSkew, LocalDateTime.now(ZONE));
-                jdbc.update("""
-                        INSERT IGNORE INTO authors_source (run_id, sec_uid, account_id, collected_at_client, received_at_server)
-                        VALUES (?,?,?,?,NOW(3))
-                        """,
-                        runId, item.getSecUid(), accountId, LocalDateTime.now(ZONE));
+                authorArgs.add(new Object[]{item.getSecUid(), item.isHasMix() ? 1 : 0, item.isHasAi() ? 1 : 0,
+                        now, runId, clockSkew, now});
+                sourceArgs.add(new Object[]{runId, item.getSecUid(), accountId, now});
             }
+            jdbc.batchUpdate("""
+                    INSERT INTO authors (sec_uid, has_mix, has_ai, first_collected_at, first_seen_run_id,
+                                         first_seen_clock_skew, last_collected_at)
+                    VALUES (?,?,?,?,?,?,?)
+                    ON DUPLICATE KEY UPDATE has_mix = VALUES(has_mix), has_ai = VALUES(has_ai),
+                                            last_collected_at = VALUES(last_collected_at)
+                    """, authorArgs);
+            jdbc.batchUpdate("""
+                    INSERT IGNORE INTO authors_source (run_id, sec_uid, account_id, collected_at_client, received_at_server)
+                    VALUES (?,?,?,?,NOW(3))
+                    """, sourceArgs);
         }
 
         Map<String, Object> out = new LinkedHashMap<>();

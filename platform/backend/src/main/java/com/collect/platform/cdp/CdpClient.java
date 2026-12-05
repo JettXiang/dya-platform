@@ -113,6 +113,18 @@ public class CdpClient {
                     return rewriteWs(String.valueOf(p.get("ws")));
                 }
             }
+            // 没有匹配槽位的页面时，优先接管空闲标签（开机自启的抖音首页/新标签页）：
+            // 直接导航过去复用，避免每路采集都多开一个标签，把自启页面晾在一边。
+            for (Map<String, Object> p : pages) {
+                String id = String.valueOf(p.get("id"));
+                if (SLOT_TARGETS.containsValue(id) || !isIdlePage(String.valueOf(p.get("url")))) {
+                    continue;
+                }
+                String ws = rewriteWs(String.valueOf(p.get("ws")));
+                navigatePage(ws, url);
+                SLOT_TARGETS.put(key, id);
+                return ws;
+            }
             String ws = openTab(url);
             if (ws != null && ws.lastIndexOf('/') > 0) {
                 SLOT_TARGETS.put(key, ws.substring(ws.lastIndexOf('/') + 1));
@@ -132,6 +144,26 @@ public class CdpClient {
             case "feed" -> url.contains("/jingxuan");
             default -> true;
         };
+    }
+
+    /** 空闲标签：新标签页或抖音首页，可以直接拿来做采集入口。 */
+    private static boolean isIdlePage(String url) {
+        if (url == null) {
+            return false;
+        }
+        return url.equals("about:blank")
+                || url.startsWith("chrome://newtab")
+                || url.equals("https://www.douyin.com")
+                || url.equals("https://www.douyin.com/");
+    }
+
+    /** 复用已有标签时先把页面导到入口地址，再接采集会话。 */
+    private void navigatePage(String wsUrl, String url) {
+        try (CdpProbe probe = CdpProbe.open(wsUrl, objectMapper)) {
+            probe.call("Page.navigate", Map.of("url", url));
+        } catch (Exception ex) {
+            log.debug("复用空闲标签导航失败: {}", ex.getMessage());
+        }
     }
 
     private List<Map<String, Object>> listPages() throws Exception {

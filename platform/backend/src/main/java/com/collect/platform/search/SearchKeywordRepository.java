@@ -34,14 +34,18 @@ public class SearchKeywordRepository {
 
     /** 随机取 size 个启用中的词，并带近 7 天去重产出量。 */
     public List<Map<String, Object>> randomKeywords(int size) {
+        // 先随机挑词，再只对这 handful 个词做 7 天聚合，避免全表 GROUP BY videos
         return jdbc.queryForList("""
+                WITH pick AS (
+                    SELECT keyword FROM search_keywords WHERE enabled = 1 ORDER BY RAND() LIMIT ?
+                )
                 SELECT k.keyword,
                        COALESCE(v.cnt, 0) AS produced
-                FROM (SELECT keyword FROM search_keywords WHERE enabled = 1 ORDER BY RAND() LIMIT ?) k
+                FROM pick k
                 LEFT JOIN (
                     SELECT search_keyword, COUNT(DISTINCT aweme_id) AS cnt
                     FROM videos
-                    WHERE search_keyword IS NOT NULL
+                    WHERE search_keyword IN (SELECT keyword FROM pick)
                       AND collected_at >= DATE_SUB(NOW(3), INTERVAL 7 DAY)
                     GROUP BY search_keyword
                 ) v ON v.search_keyword = k.keyword

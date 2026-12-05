@@ -36,6 +36,12 @@ public class CdpRediscoverService {
     private static final int CONNECT_TIMEOUT_MS = 300;
     private static final int MAX_SUBNETS = 3;
     private static final int MAX_CANDIDATES = 5;
+    /** 扫描线程池复用，别每次重发现都新建 48 个线程。 */
+    private static final ExecutorService SCAN_POOL = Executors.newFixedThreadPool(48, r -> {
+        Thread t = new Thread(r, "cdp-rediscover-scan");
+        t.setDaemon(true);
+        return t;
+    });
 
     private final CdpTerminalStore store;
     private final ObjectMapper mapper;
@@ -115,7 +121,7 @@ public class CdpRediscoverService {
                 tasks.add(() -> portOpen(host) ? host : null);
             }
         }
-        ExecutorService pool = Executors.newFixedThreadPool(48);
+        ExecutorService pool = SCAN_POOL;
         try {
             List<Future<String>> results = pool.invokeAll(tasks, 8, TimeUnit.SECONDS);
             for (Future<String> f : results) {
@@ -133,8 +139,6 @@ public class CdpRediscoverService {
             }
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
-        } finally {
-            pool.shutdownNow();
         }
         return found;
     }

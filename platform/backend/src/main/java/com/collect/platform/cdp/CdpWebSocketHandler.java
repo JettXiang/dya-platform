@@ -1,5 +1,8 @@
 package com.collect.platform.cdp;
 
+import com.collect.platform.cdp.driver.CdpDriverProperties;
+import com.collect.platform.cdp.driver.CdpScrollDriver;
+import com.collect.platform.search.SearchKeywordService;
 import com.collect.platform.video.VideoIngestService;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -34,6 +37,8 @@ public class CdpWebSocketHandler extends TextWebSocketHandler {
     private final CdpTerminalStore terminals;
     private final VideoIngestService ingest;
     private final ObjectMapper mapper;
+    private final CdpDriverProperties driverProps;
+    private final SearchKeywordService keywords;
     /** 前端连接 → 采集会话，只用于转发前端消息。 */
     private final Map<String, CdpSession> sessions = new ConcurrentHashMap<>();
     /** 终端:槽位 → 常驻采集会话。前端切页/重连都复用它，采集状态不归零。 */
@@ -45,11 +50,14 @@ public class CdpWebSocketHandler extends TextWebSocketHandler {
     });
 
     public CdpWebSocketHandler(CdpClient cdpClient, CdpTerminalStore terminals,
-                               VideoIngestService ingest, ObjectMapper mapper) {
+                               VideoIngestService ingest, ObjectMapper mapper,
+                               CdpDriverProperties driverProps, SearchKeywordService keywords) {
         this.cdpClient = cdpClient;
         this.terminals = terminals;
         this.ingest = ingest;
         this.mapper = mapper;
+        this.driverProps = driverProps;
+        this.keywords = keywords;
         reaper.scheduleWithFixedDelay(this::reapIdleSlots, 60, 60, TimeUnit.SECONDS);
     }
 
@@ -62,9 +70,10 @@ public class CdpWebSocketHandler extends TextWebSocketHandler {
         session.getAttributes().put("slotKey", slotKey);
         WebSocketSession previous = null;
         try {
+            Map<String, Object> terminal = null;
             CdpClient client = cdpClient;
             if (!terminalId.isBlank()) {
-                Map<String, Object> terminal = terminals.byCode(terminalId);
+                terminal = terminals.byCode(terminalId);
                 if (terminal == null) {
                     throw new IllegalStateException("采集终端不存在：" + terminalId);
                 }
@@ -84,12 +93,17 @@ public class CdpWebSocketHandler extends TextWebSocketHandler {
                     if (cdp != null) {
                         log.info("槽位 {} 旧会话已失效，重建（listening={}）", slotKey, cdp.isListening());
                         cdp.close();
+                        rt.cdp = null;
                     }
                     String pageWs = client.ensureDouyinPage(entryUrlFor(slot), slot);
-                    CdpSession created = new CdpSession(pageWs, collector, terminalId, ingest, mapper,
-                            payload -> { });
+                    CdpSession created = new CdpSession(pageWs, ownerOf(terminal, collector),
+                            terminalId, ingest, mapper, payload -> { });
                     created.connect();
+                    // 先摘掉出口：前端还没挂上，不需要推帧
+                    created.detach();
+                    bindDeadCallback(rt, created);
                     rt.cdp = created;
+                    rt.collector = ownerOf(terminal, collector);
                     cdp = created;
                 }
                 log.info("槽位 {} 前端接入：{}（listening={} ingested={}）",
@@ -105,24 +119,6 @@ public class CdpWebSocketHandler extends TextWebSocketHandler {
                 previous = rt.owner;
                 rt.owner = session;
                 rt.idleSince = 0;
-                // Chrome 侧通道断了不会自动恢复：踢掉前端连接，让它重连时重建会话，
-                // 否则界面一直显示「已连接」但没有任何画面。
-                final CdpSession bound = cdp;
-                cdp.setOnDead(() -> {
-                    synchronized (rt) {
-                        if (rt.cdp != bound) {
-                            return;
-                        }
-                        WebSocketSession owner = rt.owner;
-                        if (owner != null && owner.isOpen()) {
-                            try {
-                                owner.close(CHANNEL_LOST);
-                            } catch (Exception ignore) {
-                                // ignore
-                            }
-                        }
-                    }
-                });
             }
             sessions.put(session.getId(), cdp);
             if (previous != null && !previous.getId().equals(session.getId())) {
@@ -143,6 +139,10 @@ public class CdpWebSocketHandler extends TextWebSocketHandler {
             ready.put("listening", cdp.isListening());
             ready.put("ingested", cdp.getIngestedTotal());
             ready.putAll(cdp.stats());
+            CdpScrollDriver driver = rt.driver;
+            ready.put("driver", driver == null
+                    ? Map.of("state", "IDLE", "message", "未启动")
+                    : driver.status());
             send(session, mapper.writeValueAsString(ready));
         } catch (Exception ex) {
             log.warn("建立 CDP 会话失败: {}", ex.getMessage());
@@ -196,21 +196,121 @@ public class CdpWebSocketHandler extends TextWebSocketHandler {
         }
     }
 
-    /** 前端离开后槽位采集继续跑；超过 IDLE_CLOSE_MS 没人回来才关掉。 */
+    /* ================= 后端驱动 ================= */
+
+    /**
+     * 取（必要时创建）槽位驱动。REST 启停和前端页面都走这里。
+     */
+    public CdpScrollDriver driverFor(String terminalId, String slot, String collector) {
+        String key = terminalId + ":" + slot;
+        SlotRuntime rt = slots.computeIfAbsent(key, SlotRuntime::new);
+        synchronized (rt) {
+            if (rt.driver == null) {
+                rt.driver = new CdpScrollDriver(terminalId, slot, collector, driverProps, keywords,
+                        () -> ensureDriverSession(rt, terminalId, slot));
+            }
+            return rt.driver;
+        }
+    }
+
+    /** 停止驱动：没创建过就返回 null，不凭空造一个新的。 */
+    public Map<String, Object> stopDriver(String terminalId, String slot, String reason) {
+        SlotRuntime rt = slots.get(terminalId + ":" + slot);
+        CdpScrollDriver driver = rt == null ? null : rt.driver;
+        return driver == null ? null : driver.stop(reason);
+    }
+
+    /** 查询驱动状态；还没创建过就返回 null（前端按 IDLE 显示）。 */
+    public Map<String, Object> driverStatus(String terminalId, String slot) {
+        SlotRuntime rt = slots.get(terminalId + ":" + slot);
+        if (rt == null) {
+            return null;
+        }
+        CdpScrollDriver driver = rt.driver;
+        return driver == null ? null : driver.status();
+    }
+
+    /** 驱动专用：有活会话直接返回，没有就重建；无人看所以不挂画面出口。 */
+    private CdpSession ensureDriverSession(SlotRuntime rt, String terminalId, String slot) {
+        synchronized (rt) {
+            CdpSession cdp = rt.cdp;
+            if (cdp != null && cdp.isAlive()) {
+                return cdp;
+            }
+            CdpScrollDriver driver = rt.driver;
+            if (driver == null || driver.isClosed()) {
+                // 驱动已被回收：只取不建，避免槽位关闭前又拉起一条没人用的会话
+                return null;
+            }
+            try {
+                Map<String, Object> terminal = terminals.byCode(terminalId);
+                if (terminal == null) {
+                    return null;
+                }
+                CdpClient client = terminals.clientFor(terminal);
+                String pageWs = client.ensureDouyinPage(entryUrlFor(slot), slot);
+                CdpSession created = new CdpSession(pageWs, ownerOf(terminal, rt.collector),
+                        terminalId, ingest, mapper, payload -> { });
+                created.connect();
+                created.detach();
+                bindDeadCallback(rt, created);
+                rt.cdp = created;
+                log.info("槽位 {}:{} 驱动自动重建采集会话成功", terminalId, slot);
+                return created;
+            } catch (Exception ex) {
+                log.warn("槽位 {}:{} 驱动重建会话失败：{}", terminalId, slot, ex.getMessage());
+                return null;
+            }
+        }
+    }
+
+    /** 通道失效：清引用并踢掉前端；驱动在下一轮 tick 自己重连。 */
+    private void bindDeadCallback(SlotRuntime rt, CdpSession bound) {
+        bound.setOnDead(() -> {
+            synchronized (rt) {
+                if (rt.cdp != bound) {
+                    return;
+                }
+                rt.cdp = null;
+                WebSocketSession owner = rt.owner;
+                if (owner != null && owner.isOpen()) {
+                    try {
+                        owner.close(CHANNEL_LOST);
+                    } catch (Exception ignore) {
+                        // ignore
+                    }
+                }
+            }
+        });
+    }
+
+    /** 前端离开后槽位采集继续跑；有驱动时按 30 分钟阈值收，否则 5 分钟。 */
     private void reapIdleSlots() {
         long now = System.currentTimeMillis();
         slots.forEach((key, rt) -> {
             synchronized (rt) {
-                if (rt.owner != null || rt.idleSince == 0 || now - rt.idleSince < IDLE_CLOSE_MS) {
+                CdpScrollDriver driver = rt.driver;
+                // 搜索驱动停止后 3 分钟会自动续跑，不能按 5 分钟把槽位回收掉，
+                // 否则「停止 → 自动续跑」这条规则永远等不到触发。
+                long idleLimit = driver != null
+                        ? Math.max(IDLE_CLOSE_MS, driverProps.getIdleStopMs())
+                        : IDLE_CLOSE_MS;
+                if (rt.owner != null || rt.idleSince == 0 || now - rt.idleSince < idleLimit) {
                     return;
                 }
                 CdpSession cdp = rt.cdp;
                 rt.cdp = null;
+                if (driver != null) {
+                    // 先标记关闭再停：避免 stop 里取会话时又重建一条马上要被丢掉的会话
+                    driver.close();
+                    driver.stop("无前端连接已 " + (idleLimit / 60000) + " 分钟，自动停机");
+                    rt.driver = null;
+                }
                 if (cdp != null) {
                     cdp.close();
                 }
                 slots.remove(key, rt);
-                log.info("槽位 {} 无前端连接已 {} 分钟，关闭采集会话", key, IDLE_CLOSE_MS / 60000);
+                log.info("槽位 {} 无前端连接已 {} 分钟，关闭采集会话", key, idleLimit / 60000);
             }
         });
     }
@@ -222,6 +322,17 @@ public class CdpWebSocketHandler extends TextWebSocketHandler {
             case "search" -> "https://www.douyin.com";
             default -> "https://www.douyin.com";
         };
+    }
+
+    /** 入库归属：终端绑定的账号优先，没绑定才用当前操作人。 */
+    private static String ownerOf(Map<String, Object> terminal, String fallback) {
+        if (terminal != null) {
+            Object owner = terminal.get("owner_code");
+            if (owner != null && !String.valueOf(owner).isBlank()) {
+                return String.valueOf(owner);
+            }
+        }
+        return fallback == null ? "" : fallback;
     }
 
     private void send(WebSocketSession session, String payload) {
@@ -240,17 +351,17 @@ public class CdpWebSocketHandler extends TextWebSocketHandler {
     /** 一个槽位（终端 + feed/search）的常驻状态。 */
     private static final class SlotRuntime {
         private final String key;
-        private volatile CdpSession cdp;
-        private volatile WebSocketSession owner;
-        private volatile long idleSince;
+        /** 当前前端连接；为 null 表示没人看，采集/驱动照常跑。 */
+        private WebSocketSession owner;
+        /** 前端断开的时间，用于空闲回收。 */
+        private long idleSince;
+        private CdpSession cdp;
+        private CdpScrollDriver driver;
+        /** 最近一次建立会话时的归属账号，驱动重建时沿用。 */
+        private String collector;
 
         private SlotRuntime(String key) {
             this.key = key;
-        }
-
-        @Override
-        public String toString() {
-            return key;
         }
     }
 }

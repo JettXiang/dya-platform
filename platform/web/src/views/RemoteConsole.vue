@@ -1,5 +1,5 @@
 <script setup>
-import { computed, onActivated, onBeforeUnmount, onMounted, ref } from 'vue'
+import { computed, onActivated, onBeforeUnmount, onDeactivated, onMounted, ref } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { api, getToken, getUser } from '../api'
 
@@ -32,8 +32,6 @@ const online = computed(() => !!(current.value && current.value.online))
 const wsState = ref('idle') // idle | connecting | ready | error
 const wsError = ref('')
 let ws = null
-let loopTimer = null
-const loopRunning = ref(false)
 const frame = ref('')
 /* 最近一次收到画面的时间：后端通道静默失效时用它触发前端重连 */
 let lastFrameAt = 0
@@ -51,16 +49,20 @@ const uptime = ref('')
 
 /* ============ 动作参数 ============ */
 const keyword = ref('')
+/* 搜索后自动点筛选项的延时句柄：切页/卸载时要能清掉 */
+let searchFilterTimer = null
 
-/* ============ 推荐词库（10 分钟一批，按人独立） ============ */
+/* ============ 推荐词库（5 分钟一批，按人独立） ============ */
 const kwOptions = ref([])
 const kwRefreshAt = ref(0)
 const kwCountdown = ref('')
 const kwLoading = ref(false)
+let kwRefreshing = false
 
 async function loadKeywordOptions() {
   if (props.slot !== 'search') return
   kwLoading.value = true
+  kwRefreshing = true
   try {
     const r = await api.randomKeywords(10)
     const d = (r && r.data) || {}
@@ -72,6 +74,7 @@ async function loadKeywordOptions() {
     /* 词库暂不可用时仍可手动输入 */
   } finally {
     kwLoading.value = false
+    kwRefreshing = false
   }
 }
 
@@ -92,6 +95,8 @@ function tickKeywords() {
   if (props.slot !== 'search' || !kwRefreshAt.value) return
   const left = kwRefreshAt.value - Date.now()
   if (left <= 0) {
+    // 服务端返回的 refreshAt 可能已过期，加请求中守卫，避免每秒重拉一次词库
+    if (kwRefreshing) return
     kwCountdown.value = '刷新中…'
     kwRefreshAt.value = Date.now() + 60000
     loadKeywordOptions()
@@ -101,9 +106,6 @@ function tickKeywords() {
   const s = String(Math.floor((left % 60000) / 1000)).padStart(2, '0')
   kwCountdown.value = `${m}:${s}`
 }
-
-/* ============ 搜索采集下滑上限 ============ */
-const SEARCH_SCROLL_LIMIT_MS = 5 * 60 * 1000
 
 /* ============ 终端管理 ============ */
 const manageVisible = ref(false)
@@ -257,6 +259,7 @@ function onTerminalChange() {
   connect()
   loadDouyinStatus()
   loadTasks()
+  refreshDriver()
 }
 
 function pushEvent(text, kind = 'info') {
@@ -269,11 +272,17 @@ async function loadTerminals() {
   try {
     const r = await api.cdpTerminals()
     terminals.value = (r && r.data) || []
-    if (!terminalId.value && terminals.value.length) {
-      terminalId.value = terminals.value[0].code
+    let next = terminalId.value
+    if (!next && terminals.value.length) {
+      next = terminals.value[0].code
     }
-    if (terminalId.value && !terminals.value.some(t => t.code === terminalId.value)) {
-      terminalId.value = terminals.value.length ? terminals.value[0].code : ''
+    if (next && !terminals.value.some(t => t.code === next)) {
+      next = terminals.value.length ? terminals.value[0].code : ''
+    }
+    if (next !== terminalId.value) {
+      // 终端被删除/换绑时同步切换连接，否则界面显示新终端、WS 还连着旧终端
+      terminalId.value = next
+      onTerminalChange()
     }
   } catch (e) {
     /* 无终端时保持空列表 */
@@ -284,13 +293,15 @@ async function loadLauncher() {
   try {
     const r = await api.cdpLauncher()
     launcher.value = (r && r.data) || null
-  } catch (e) {}
+  } catch (e) { /* 启动命令拿不到时不展示提示 */ }
 }
 
 /* ============ WS ============ */
 /* 断线自动重连：切页/网络抖动后不用手点「连接」。
  * 后端按「终端 + 槽位」常驻采集会话，重连只是换绑画面出口，采集计数不会归零。 */
 const RETRY_MAX = 30000
+/* 当前页是否在可见状态：KeepAlive 切走时丢弃画面帧，回来再恢复渲染 */
+let pageActive = true
 let retryTimer = null
 let retryDelay = 3000
 let retryAllowed = true
@@ -314,21 +325,16 @@ function scheduleRetry() {
 
 function disconnect() {
   stopRetry()
-  if (loopTimer) {
-    clearTimeout(loopTimer)
-    loopTimer = null
-  }
-  loopRunning.value = false
   if (ws) {
     try {
       ws.onclose = null
       ws.close()
-    } catch (e) {}
+    } catch (e) { /* 已断开，忽略 */ }
     ws = null
   }
   wsState.value = 'idle'
   frame.value = ''
-  listening.value = false
+  // listening 保持不动：WS 断开只代表本页看不到画面，后端槽位可能仍在采集
   startedAt.value = 0
 }
 
@@ -338,7 +344,6 @@ function connect() {
     return
   }
   disconnect()
-  stopRetry()
   retryAllowed = true
   retryDelay = 3000
   localStorage.setItem('dya_terminal', terminalId.value)
@@ -376,12 +381,17 @@ function connect() {
       droppedCount.value = Number(m.dropped || 0)
       if (!startedAt.value) startedAt.value = Date.now()
       pushEvent('画面通道已建立 ' + (m.endpoint || '') + (m.listening ? '（采集恢复中）' : ''))
-      // 下滑是由前端定时器驱动的：切页/重连回来后后端可能仍在采集，
-      // 这里把下滑循环接上，否则界面显示「采集进行中」但页面其实不动。
-      if (m.listening && !loopTimer) scrollLoop()
+      // 下滑循环在后端跑：重连后把驱动状态带回来，前端只负责显示
+      if (m.driver) applyDriver(m.driver)
+      else refreshDriver()
+    } else if (m.type === 'driver') {
+      applyDriver(m)
     } else if (m.type === 'frame') {
       lastFrameAt = Date.now()
-      frame.value = 'data:image/jpeg;base64,' + (m.data || '')
+      // 页面被 KeepAlive 切走时不写帧，避免后台持续解码大图、触发无意义的重渲染
+      if (pageActive) {
+        frame.value = 'data:image/jpeg;base64,' + (m.data || '')
+      }
     } else if (m.type === 'state') {
       pageUrl.value = m.url || pageUrl.value
       listening.value = !!m.listening
@@ -426,7 +436,7 @@ function connect() {
       return
     }
     if (wsState.value !== 'error') wsState.value = 'idle'
-    listening.value = false
+    // 后端槽位会话可能还在采集，不改 listening，避免显示成「待机」误导
     scheduleRetry()
   }
 }
@@ -500,26 +510,11 @@ function scrollTop() {
 }
 
 /* ============ 采集行为对齐 v1.4.0 ============ */
-/* 搜索页：进页面先点「筛选 → 最新发布 → 视频」，每滚 30 次换一个词（5 分钟冷却）
- * 精选页：每滚 40 次在「全部/二次元/小剧场/影视」间切栏目 */
-const CHANNELS = ['全部', '二次元', '小剧场', '影视']
-const SWITCH_SEARCH_AFTER = 30
-const SWITCH_FEED_AFTER = 40
-const SWITCH_COOLDOWN_MS = 5 * 60 * 1000
-let scrollCount = 0
-let channelIndex = 0
-let lastSwitchAt = 0
-/* 搜索页两条自动规则：
- * 1. 停止下滑后 3 分钟没有任何搜索词操作 → 自动出词并开始下滑
- * 2. 下滑过程中连续 1 分钟没有新内容 → 自动换词 */
-const AUTO_SEARCH_IDLE_MS = 3 * 60 * 1000
-const NO_PROGRESS_ROTATE_MS = 60 * 1000
-let lastKeywordActionAt = Date.now()
-let lastProgressAt = Date.now()
-const activeChannel = ref(CHANNELS[0])
+/* 下滑循环已经下沉到后端：这里只保留手动动作和搜索筛选。
+ * 后端按 1.8 秒/屏（精选）和 3.6 秒基准（搜索）自己滚，关页也不停。 */
 
 /* 在页面里按可见文本找元素并点击（抖音改版时兜底用的 DOM 方案） */
-function clickByTextFn() {
+function clickByTextJs() {
   return "var norm=function(s){return String(s||'').replace(/\\s+/g,'')};" +
     "var visible=function(el){return el&&el.offsetParent!==null&&el.getClientRects().length>0};" +
     "var find=function(list,root){var els=[].slice.call((root||document).querySelectorAll('div,span,button,a,li'));" +
@@ -528,7 +523,7 @@ function clickByTextFn() {
 
 /** 搜索页：筛选 → 最新发布 → 内容形式=视频 */
 function applySearchFilters() {
-  const expression = '(function(){' + clickByTextFn() +
+  const expression = '(function(){' + clickByTextJs() +
     'var sleep=function(ms){return new Promise(function(r){setTimeout(r,ms)})};' +
     'return (async function(){var steps=[];try{' +
     'var filter=find(["筛选"]);if(filter){filter.click();steps.push("筛选");await sleep(800)}' +
@@ -542,198 +537,100 @@ function applySearchFilters() {
   send({ type: 'eval', expression })
 }
 
-/** 精选页：点栏目 tab */
-function switchChannel(name) {
-  const expression = '(function(){' + clickByTextFn() +
-    'var el=find(["' + name + '"]);' +
-    'if(!el)return "channel:未找到";el.click();' +
-    'setTimeout(function(){window.scrollTo({top:0,behavior:"instant"})},600);' +
-    'return "channel:' + name + '"})()'
-  send({ type: 'eval', expression })
-}
-
-function nextKeyword() {
-  const list = (kwOptions.value || []).map((o) => o && o.keyword).filter(Boolean)
-  const current = keyword.value.trim()
-  if (!list.length) return ''
-  const start = Math.max(0, list.indexOf(current))
-  for (let i = 1; i <= list.length; i++) {
-    const cand = list[(start + i) % list.length]
-    if (cand && cand !== current) return cand
-  }
-  return ''
-}
-
-function rotateKeyword(force) {
-  if (!force && Date.now() - lastSwitchAt < SWITCH_COOLDOWN_MS) return
-  const word = nextKeyword()
-  if (!word) return
-  lastSwitchAt = Date.now()
-  pushEvent(force ? `连续 ${NO_PROGRESS_ROTATE_MS / 60000} 分钟没新内容，换词：${word}` : `已滚 ${SWITCH_SEARCH_AFTER} 屏，换词：${word}`)
-  keyword.value = word
-  doSearch()
-}
-
-function rotateChannel() {
-  channelIndex = (channelIndex + 1) % CHANNELS.length
-  const name = CHANNELS[channelIndex]
-  activeChannel.value = name
-  pushEvent(`已滚 ${SWITCH_FEED_AFTER} 屏，切栏目：${name}`)
-  switchChannel(name)
-}
-
-let loopStartedAt = 0
-const loopRemain = ref('')
-
-/* 下滑节奏：搜索页基准 3.6 秒一屏（慢一倍，降低风控），精选页保持 1.8 秒。
- * 搜索页还带自适应：连续几次没扫到新数据就再放慢，恢复有数据后再提回来。 */
-const SCROLL_BASE_FEED_MS = 1800
-const SCROLL_BASE_SEARCH_MS = 3600
-const SCROLL_MAX_MS = 8000
-const IDLE_TICKS_BEFORE_SLOW = 4
-const GOOD_TICKS_BEFORE_FAST = 5
-let scrollDelay = SCROLL_BASE_FEED_MS
-let lastScanned = -1
-let idleTicks = 0
-let goodTicks = 0
-const scrollDelayText = computed(() => (scrollDelay / 1000).toFixed(1) + ' 秒/屏')
-
-function baseDelay() {
-  return props.slot === 'search' ? SCROLL_BASE_SEARCH_MS : SCROLL_BASE_FEED_MS
-}
-
-function isBlockedUrl(u) {
-  return /verify|captcha|nocaptcha/i.test(u || '')
-}
-
-function adjustDelay() {
-  if (props.slot !== 'search') return
-  if (scanned.value > lastScanned) {
-    lastScanned = scanned.value
-    lastProgressAt = Date.now()
-    idleTicks = 0
-    goodTicks += 1
-    if (goodTicks >= GOOD_TICKS_BEFORE_FAST && scrollDelay > baseDelay()) {
-      scrollDelay = Math.max(baseDelay(), Math.round(scrollDelay / 1.5))
-      goodTicks = 0
-      pushEvent(`数据在恢复，提速到 ${scrollDelayText.value}`)
-    }
-    return
-  }
-  goodTicks = 0
-  idleTicks += 1
-  if (idleTicks >= IDLE_TICKS_BEFORE_SLOW && scrollDelay < SCROLL_MAX_MS) {
-    scrollDelay = Math.min(SCROLL_MAX_MS, Math.round(scrollDelay * 1.5))
-    idleTicks = 0
-    pushEvent(`连续没有新数据，降速到 ${scrollDelayText.value}`, 'bad')
-  }
-}
-
-function stopLoop(message) {
-  if (loopTimer) {
-    clearTimeout(loopTimer)
-    loopTimer = null
-  }
-  loopRunning.value = false
-  loopRemain.value = ''
-  // 停止下滑的那一刻开始算「3 分钟无操作」
-  lastKeywordActionAt = Date.now()
-  pushEvent(message || '持续下滑已停止')
-}
-
-function scrollLoop() {
-  if (loopTimer) {
-    stopLoop('持续下滑已停止')
-    return
-  }
-  // 搜索采集单次最多 5 分钟，精选频道不限时
-  const capped = props.slot === 'search'
-  loopStartedAt = Date.now()
-  scrollDelay = baseDelay()
-  lastScanned = scanned.value
-  lastProgressAt = Date.now()
-  idleTicks = 0
-  goodTicks = 0
-  pushEvent(capped
-    ? `开始持续下滑（自适应 ${scrollDelayText.value} 起，单次上限 5 分钟）`
-    : '开始持续下滑（不限时，点「停止下滑」结束）')
-  loopRunning.value = true
-
-  const tick = () => {
-    if (!ws || ws.readyState !== 1) {
-      stopLoop('连接已断开，下滑停止')
-      return
-    }
-    if (capped && Date.now() - loopStartedAt >= SEARCH_SCROLL_LIMIT_MS) {
-      stopLoop('搜索采集已到 5 分钟上限，自动停止下滑')
-      ElMessage.info('搜索采集单次上限 5 分钟，已自动停止')
-      return
-    }
-    // 撞上验证码页就立刻停，继续滑只会加重风控
-    if (isBlockedUrl(pageUrl.value)) {
-      stopLoop('页面出现人机验证，已停止下滑，请人工处理')
-      ElMessage.error('抖音要求人机验证，下滑已停止，请先在画面里手动过验证')
-      return
-    }
-    send({ type: 'wheel', x: 640, y: 420, deltaY: 900 })
-    scrollCount += 1
-    adjustDelay()
-    // 规则二：连续 1 分钟没有新内容入库，强制换一个词（不受 5 分钟冷却限制）
-    if (props.slot === 'search' && listening.value && Date.now() - lastProgressAt >= NO_PROGRESS_ROTATE_MS) {
-      lastProgressAt = Date.now()
-      rotateKeyword(true)
-    }
-    if (props.slot === 'search' && scrollCount % SWITCH_SEARCH_AFTER === 0) {
-      rotateKeyword()
-    } else if (props.slot === 'feed' && scrollCount % SWITCH_FEED_AFTER === 0) {
-      rotateChannel()
-    }
-    loopTimer = setTimeout(tick, scrollDelay)
-  }
-  loopTimer = setTimeout(tick, scrollDelay)
-}
-
-function tickLoopRemain() {
-  if (!loopRunning.value || props.slot !== 'search') {
-    loopRemain.value = ''
-    return
-  }
-  const left = Math.max(0, SEARCH_SCROLL_LIMIT_MS - (Date.now() - loopStartedAt))
+/* ============ 后端下滑驱动 ============ */
+/* 状态：IDLE 未启动 / RUNNING 下滑中 / PAUSED_BLOCKED 等人工过验证 /
+ * PAUSED_OFFLINE 自动重连中 / STOPPED 已停止（搜索 3 分钟后会自动续跑） */
+const driverState = ref({ state: 'IDLE', message: '未启动', screens: 0, keyword: '', delayMs: 0, remainMs: 0 })
+const driverRunning = computed(() => ['RUNNING', 'PAUSED_BLOCKED', 'PAUSED_OFFLINE'].includes(driverState.value.state))
+/* 每秒用 nowTick 触发重算，让倒计时本地递减，而不是等 3 秒一次的轮询 */
+const nowTick = ref(Date.now())
+let remainBaseAt = 0
+const driverRemain = computed(() => {
+  nowTick.value
+  const base = Number(driverState.value.remainMs || 0)
+  if (!base) return ''
+  const left = Math.max(0, base - (Date.now() - remainBaseAt))
   const m = String(Math.floor(left / 60000)).padStart(2, '0')
   const s = String(Math.floor((left % 60000) / 1000)).padStart(2, '0')
-  loopRemain.value = `${m}:${s}`
+  return m + ':' + s
+})
+let lastDriverMessage = ''
+
+/* 只接收驱动状态字段，避免把 WS 消息里的 type 等杂项混进状态对象 */
+const DRIVER_FIELDS = ['state', 'message', 'screens', 'keyword', 'delayMs', 'remainMs']
+
+function applyDriver(d) {
+  if (!d || !d.state) return
+  const next = { ...driverState.value }
+  DRIVER_FIELDS.forEach((k) => {
+    if (d[k] !== undefined) next[k] = d[k]
+  })
+  driverState.value = next
+  if (d.remainMs !== undefined) remainBaseAt = Date.now()
+  if (d.message && d.message !== lastDriverMessage) {
+    lastDriverMessage = d.message
+    pushEvent(d.message, d.state === 'PAUSED_BLOCKED' || d.state === 'PAUSED_OFFLINE' ? 'bad' : 'info')
+  }
+  if (d.state === 'RUNNING' && d.keyword) keyword.value = d.keyword
 }
 
-/* 规则一：下滑停住后 3 分钟内没有任何换词/搜索操作 → 自动出词并开始下滑 */
-function tickAutoSearch() {
-  if (props.slot !== 'search') return
-  if (loopRunning.value || wsState.value !== 'ready' || !listening.value) return
-  if (Date.now() - lastKeywordActionAt < AUTO_SEARCH_IDLE_MS) return
-  const pool = (kwOptions.value || []).map((o) => o && o.keyword).filter(Boolean)
-  const word = pool.length ? pool[Math.floor(Math.random() * pool.length)] : keyword.value.trim()
-  if (!word) return
-  lastKeywordActionAt = Date.now()
-  keyword.value = word
-  pushEvent(`已停止下滑 ${AUTO_SEARCH_IDLE_MS / 60000} 分钟没有搜索操作，自动填充搜索词并开始下滑：${word}`)
-  doSearch()
-  setTimeout(() => {
-    if (!loopRunning.value && wsState.value === 'ready') scrollLoop()
-  }, 1500)
+async function refreshDriver() {
+  if (!terminalId.value || !props.slot) return
+  try {
+    const r = await api.cdpDriverStatus(terminalId.value, props.slot)
+    applyDriver(r && r.data)
+  } catch (e) {
+    /* 状态查询失败不影响画面 */
+  }
 }
 
-function doSearch() {
+async function startDriver() {
+  if (!terminalId.value) {
+    ElMessage.warning('先选择采集终端')
+    return
+  }
+  try {
+    const r = await api.cdpDriverStart(terminalId.value, props.slot, props.slot === 'search' ? keyword.value.trim() : '')
+    applyDriver(r && r.data)
+    ElMessage.success('后端已接管下滑，关闭本页也会继续采集')
+  } catch (e) {
+    ElMessage.error(e.message)
+  }
+}
+
+async function stopDriver() {
+  if (!terminalId.value) return
+  try {
+    const r = await api.cdpDriverStop(terminalId.value, props.slot)
+    applyDriver(r && r.data)
+  } catch (e) {
+    ElMessage.error(e.message)
+  }
+}
+
+async function doSearch() {
   const word = keyword.value.trim()
   if (!word) {
     ElMessage.warning('先填关键词')
     return
   }
+  // 后端驱动在跑时，换词也交给后端（start 即换词重启），避免两边各发一次导航互相打断
+  if (driverRunning.value) {
+    try {
+      const r = await api.cdpDriverStart(terminalId.value, props.slot, word)
+      applyDriver(r && r.data)
+      pushEvent('已通知后端换词：' + word)
+    } catch (e) {
+      ElMessage.error(e.message)
+    }
+    return
+  }
   send({ type: 'navigate', url: 'https://www.douyin.com/search/' + encodeURIComponent(word) })
   pushEvent('搜索：' + word)
-  scrollCount = 0
-  lastKeywordActionAt = Date.now()
-  lastProgressAt = Date.now()
   // 页面加载后自动切「最新发布 + 视频」，与插件 v1.4.0 一致
-  setTimeout(() => {
+  if (searchFilterTimer) clearTimeout(searchFilterTimer)
+  searchFilterTimer = setTimeout(() => {
+    searchFilterTimer = null
     if (ws && ws.readyState === 1) applySearchFilters()
   }, 2600)
   // 搜过的词自动进词库（失败不影响采集）
@@ -743,11 +640,6 @@ function doSearch() {
 function openHome() {
   const url = props.slot === 'feed' ? 'https://www.douyin.com/jingxuan' : 'https://www.douyin.com'
   send({ type: 'navigate', url })
-  scrollCount = 0
-  if (props.slot === 'feed') {
-    channelIndex = 0
-    activeChannel.value = CHANNELS[0]
-  }
   pushEvent(props.slot === 'feed' ? '回到精选频道' : '回到抖音首页')
 }
 
@@ -832,9 +724,10 @@ let pollTimer = null
 let uptimeTimer = null
 let douyinTimer = null
 let kwTimer = null
-let autoSearchTimer = null
+let lastDriverPollAt = 0
 
 function tickUptime() {
+  nowTick.value = Date.now()
   if (!startedAt.value) {
     uptime.value = ''
     return
@@ -864,23 +757,59 @@ onMounted(async () => {
   loadDouyinStatus()
   loadTasks()
   loadKeywordOptions()
-  if (terminalId.value) connect()
+  if (terminalId.value && !ws) connect()
+  startTimers()
+})
+
+/* 轮询定时器统一收口：切走时停掉，避免 KeepAlive 缓存页在后台继续打接口。
+ * WS 连接不受影响，后端采集会话和驱动继续跑。 */
+function startTimers() {
+  stopTimers()
   pollTimer = setInterval(() => {
     loadTerminals()
   }, 8000)
   uptimeTimer = setInterval(tickUptime, 1000)
   kwTimer = setInterval(() => {
     tickKeywords()
-    tickLoopRemain()
     tickFrameWatch()
+    if (Date.now() - lastDriverPollAt > 3000) {
+      lastDriverPollAt = Date.now()
+      refreshDriver()
+    }
   }, 1000)
   douyinTimer = setInterval(loadDouyinStatus, 60000)
-  autoSearchTimer = setInterval(tickAutoSearch, 5000)
-})
+}
+
+function stopTimers() {
+  if (pollTimer) {
+    clearInterval(pollTimer)
+    pollTimer = null
+  }
+  if (uptimeTimer) {
+    clearInterval(uptimeTimer)
+    uptimeTimer = null
+  }
+  if (kwTimer) {
+    clearInterval(kwTimer)
+    kwTimer = null
+  }
+  if (douyinTimer) {
+    clearInterval(douyinTimer)
+    douyinTimer = null
+  }
+  if (douyinFastTimer) {
+    clearInterval(douyinFastTimer)
+    douyinFastTimer = null
+  }
+  if (searchFilterTimer) {
+    clearTimeout(searchFilterTimer)
+    searchFilterTimer = null
+  }
+}
 
 /* 切回本页：连接还在就直接用；已断开就自动重连，后端会把 listening/计数带回来。
- * 切走时保持连接不断（KeepAlive 只是缓存页面），否则下滑定时器会被清掉，
- * 另一路采集就实质停住了；ready 消息到手时会把下滑循环接回来。 */
+ * 切走时保持 WS 不断（KeepAlive 只是缓存页面），另一路采集不受影响；
+ * 但轮询定时器在切走期间停掉，回来再恢复。 */
 let firstActivate = true
 onActivated(() => {
   if (firstActivate) {
@@ -889,19 +818,22 @@ onActivated(() => {
   }
   retryAllowed = true
   retryDelay = 3000
+  pageActive = true
   loadTerminals()
   loadDouyinStatus()
   if (terminalId.value && (!ws || ws.readyState === 2 || ws.readyState === 3)) {
     connect()
   }
+  startTimers()
+})
+
+onDeactivated(() => {
+  pageActive = false
+  stopTimers()
 })
 
 onBeforeUnmount(() => {
-  if (pollTimer) clearInterval(pollTimer)
-  if (uptimeTimer) clearInterval(uptimeTimer)
-  if (kwTimer) clearInterval(kwTimer)
-  if (douyinTimer) clearInterval(douyinTimer)
-  if (autoSearchTimer) clearInterval(autoSearchTimer)
+  stopTimers()
   if (douyinFastTimer) clearInterval(douyinFastTimer)
   stopRetry()
   disconnect()
@@ -1106,15 +1038,18 @@ const lastLogin = localStorage.getItem('dya_last_login') || ''
 
         <div class="action-group">
           <div class="group-label">
-            持续下滑
+            持续下滑（后端接管）
             <span class="unit">
-              {{ loopRunning
-                ? (props.slot === 'search' ? '剩余 ' + loopRemain : '运行中，手动停止')
-                : (props.slot === 'search' ? '单次上限 5 分钟' : '不限时') }}
+              {{ driverRunning
+                ? (driverState.state === 'PAUSED_BLOCKED' ? '等待人工过验证，过完自动继续'
+                  : driverState.state === 'PAUSED_OFFLINE' ? '通道断开，自动重连中'
+                  : (props.slot === 'search' ? '剩余 ' + driverRemain : '运行中，手动停止'))
+                : (props.slot === 'search' ? '单次上限 5 分钟 · 关页也会继续跑' : '不限时 · 关页也会继续跑') }}
             </span>
           </div>
-          <el-button class="wide" :type="loopRunning ? 'warning' : 'default'" :disabled="wsState !== 'ready'" @click="scrollLoop">
-            {{ loopRunning ? '停止下滑' : '开始下滑' }}
+          <el-button class="wide" :type="driverRunning ? 'warning' : 'default'" :disabled="!terminalId"
+                     @click="driverRunning ? stopDriver() : startDriver()">
+            {{ driverRunning ? '停止下滑' : '开始下滑' }}
           </el-button>
         </div>
 

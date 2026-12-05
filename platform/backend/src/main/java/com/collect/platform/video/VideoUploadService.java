@@ -138,15 +138,61 @@ public class VideoUploadService {
 
         Long logId = null;
         try {
-            jdbc.update("""
+            String logSql = """
                     INSERT INTO video_uploads
                       (uploader_id, operator, video_count, sec_uid_count, http_status, remote_count,
                        inserted_count, duplicate_count, success, error, raw_response, started_at, ended_at, duration_ms)
                     VALUES (?,?,?,?,?,?,?,?,?,?,?,?,NOW(3),?)
-                    """, uploaderId, ctx.getCode(), videoIds.size(), secUids.size(), httpStatus, count,
-                    inserted, duplicate, success ? 1 : 0, shorten(error, 1000), shorten(raw, 200000),
-                    startedAt, (int) cost);
-            logId = jdbc.queryForObject("SELECT LAST_INSERT_ID()", Long.class);
+                    """;
+            // 用 GeneratedKeyHolder 在同一次调用里取回主键，LAST_INSERT_ID() 可能落到别的连接
+            final Integer fHttpStatus = httpStatus;
+            final Integer fCount = count;
+            final Integer fInserted = inserted;
+            final Integer fDuplicate = duplicate;
+            final boolean fSuccess = success;
+            final String fError = shorten(error, 1000);
+            final String fRaw = shorten(raw, 200000);
+            final int fVideoCount = videoIds.size();
+            final int fSecUidCount = secUids.size();
+            final LocalDateTime fStartedAt = startedAt;
+            final int fCostMs = (int) cost;
+            org.springframework.jdbc.support.GeneratedKeyHolder keys =
+                    new org.springframework.jdbc.support.GeneratedKeyHolder();
+            jdbc.update(con -> {
+                java.sql.PreparedStatement ps = con.prepareStatement(logSql, java.sql.Statement.RETURN_GENERATED_KEYS);
+                ps.setString(1, uploaderId);
+                ps.setString(2, ctx.getCode());
+                ps.setInt(3, fVideoCount);
+                ps.setInt(4, fSecUidCount);
+                if (fHttpStatus == null) {
+                    ps.setNull(5, java.sql.Types.INTEGER);
+                } else {
+                    ps.setInt(5, fHttpStatus);
+                }
+                if (fCount == null) {
+                    ps.setNull(6, java.sql.Types.INTEGER);
+                } else {
+                    ps.setInt(6, fCount);
+                }
+                if (fInserted == null) {
+                    ps.setNull(7, java.sql.Types.INTEGER);
+                } else {
+                    ps.setInt(7, fInserted);
+                }
+                if (fDuplicate == null) {
+                    ps.setNull(8, java.sql.Types.INTEGER);
+                } else {
+                    ps.setInt(8, fDuplicate);
+                }
+                ps.setInt(9, fSuccess ? 1 : 0);
+                ps.setString(10, fError);
+                ps.setString(11, fRaw);
+                ps.setObject(12, fStartedAt);
+                ps.setInt(13, fCostMs);
+                return ps;
+            }, keys);
+            Number key = keys.getKey();
+            logId = key == null ? null : key.longValue();
         } catch (Exception ex) {
             log.warn("写上传日志失败: {}", ex.getMessage());
         }

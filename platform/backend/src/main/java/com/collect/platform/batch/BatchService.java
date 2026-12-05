@@ -5,6 +5,7 @@ import com.collect.platform.security.UserContext;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
 
 import java.time.LocalDate;
 import java.time.LocalDateTime;
@@ -47,6 +48,7 @@ public class BatchService {
         return out;
     }
 
+    @Transactional
     public Outcome reconcile(String batchNo, Map<String, Object> body) {
         String result = text(body == null ? null : body.get("result"));
         String reason = text(body == null ? null : body.get("reason"));
@@ -96,6 +98,7 @@ public class BatchService {
         return new Outcome("reconciled_not_received", out);
     }
 
+    @Transactional
     public Outcome voidBatch(String batchNo, Map<String, Object> body) {
         String reason = text(body == null ? null : body.get("reason"));
         String evidence = text(body == null ? null : body.get("evidence"));
@@ -122,6 +125,7 @@ public class BatchService {
         return new Outcome("voided", Map.of("batchNo", batchNo, "state", "cancelled", "reason", reason));
     }
 
+    @Transactional
     public Outcome uploadRequest(Map<String, Object> body) {
         String reason = text(body == null ? null : body.get("reason"));
         if (reason == null) {

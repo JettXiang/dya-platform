@@ -205,8 +205,8 @@ onUnmounted(() => timer && clearInterval(timer))
         </div>
       </div>
 
-      <el-table :data="items" size="small" class="dya-table" @selection-change="onSelection">
-        <el-table-column v-if="canUpload" type="selection" width="42" />
+      <el-table :data="items" size="small" class="dya-table" row-key="id" @selection-change="onSelection">
+        <el-table-column v-if="canUpload" type="selection" width="42" reserve-selection />
         <el-table-column label="封面" width="66">
           <template #default="{ row }">
             <a :href="row.url" target="_blank" rel="noreferrer">

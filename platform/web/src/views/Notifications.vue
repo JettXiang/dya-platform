@@ -7,7 +7,9 @@ const list = ref([])
 const loading = ref(false)
 const role = getUser().role || ''
 const form = ref({ kind: 'daily', title: '', body: '', targetUserId: null })
-const controller = new AbortController()
+let controller = new AbortController()
+let retryTimer = null
+let unmounted = false
 
 const unread = () => list.value.filter((n) => !n.read_flag).length
 
@@ -53,11 +55,14 @@ async function send() {
 
 async function startStream() {
   try {
+    controller = new AbortController()
     const res = await fetch('/api/v1/events', {
       headers: { Authorization: 'Bearer ' + getToken() },
       signal: controller.signal
     })
-    if (!res.ok || !res.body) return
+    // 令牌失效不重连，交给 api 层的登录续期流程
+    if (res.status === 401) return
+    if (!res.ok || !res.body) throw new Error('HTTP ' + res.status)
     const reader = res.body.getReader()
     const decoder = new TextDecoder()
     let buf = ''
@@ -65,13 +70,20 @@ async function startStream() {
       const { value, done } = await reader.read()
       if (done) break
       buf += decoder.decode(value, { stream: true })
-      if (buf.indexOf('\n\n') >= 0) {
-        if (buf.indexOf('data:') >= 0) load()
-        buf = ''
+      // 按事件边界切分，最后一个残片留到下一轮
+      const events = buf.split('\n\n')
+      buf = events.pop() || ''
+      for (const evt of events) {
+        if (evt.indexOf('data:') >= 0) load()
       }
     }
   } catch (e) {
-    /* 断线后由用户手动刷新 */
+    /* 断线由 finally 里的退避重连接手 */
+  } finally {
+    if (!unmounted) {
+      if (retryTimer) clearTimeout(retryTimer)
+      retryTimer = setTimeout(startStream, 5000)
+    }
   }
 }
 
@@ -79,7 +91,11 @@ onMounted(() => {
   load()
   startStream()
 })
-onBeforeUnmount(() => controller.abort())
+onBeforeUnmount(() => {
+  unmounted = true
+  if (retryTimer) clearTimeout(retryTimer)
+  controller.abort()
+})
 </script>
 
 <template>

@@ -60,9 +60,26 @@ public class CdpSession implements AutoCloseable {
     private volatile String currentUrl = "";
     private volatile boolean shotBusy;
     private volatile boolean shotLoopOn;
+    /** 看门狗和兜底截图的句柄：close 时必须取消，否则静态调度池里越积越多。 */
+    private volatile java.util.concurrent.ScheduledFuture<?> frameWatchdog;
+    private volatile java.util.concurrent.ScheduledFuture<?> shotFallback;
+    /**
+     * 入库异步队列：解析和写库不占 CDP 回调线程；有界队列，高峰时丢最老的响应，
+     * 避免接口突发把内存撑爆。
+     */
+    private static final java.util.concurrent.ThreadPoolExecutor INGEST_EXECUTOR =
+            new java.util.concurrent.ThreadPoolExecutor(1, 1, 0L, java.util.concurrent.TimeUnit.MILLISECONDS,
+                    new java.util.concurrent.LinkedBlockingQueue<>(200),
+                    r -> {
+                        Thread t = new Thread(r, "cdp-ingest");
+                        t.setDaemon(true);
+                        return t;
+                    },
+                    new java.util.concurrent.ThreadPoolExecutor.DiscardOldestPolicy());
     /** 通道失效回调：由槽位管理器踢掉前端连接，让浏览器重连后重建会话，避免一直「已连接但黑屏」。 */
     private volatile Runnable onDead;
-    private int sendFailures;
+    private final java.util.concurrent.atomic.AtomicInteger sendFailures =
+            new java.util.concurrent.atomic.AtomicInteger();
     private int shotTimeouts;
 
     public CdpSession(String pageWsUrl, String collector, String terminalCode,
@@ -134,6 +151,56 @@ public class CdpSession implements AutoCloseable {
 
     public String getCurrentUrl() {
         return currentUrl;
+    }
+
+    public long getLastFrameAt() {
+        return lastFrameAt;
+    }
+
+    /* ================= 后端驱动入口 ================= */
+    /* 下滑循环下沉后由 CdpScrollDriver 直接调用这些方法，不再绕前端 WebSocket。 */
+
+    public void wheel(double x, double y, double deltaY) {
+        send("Input.dispatchMouseEvent", Map.of(
+                "type", "mouseWheel", "x", x, "y", y,
+                "deltaX", 0, "deltaY", deltaY));
+    }
+
+    public void navigateTo(String url) {
+        ingestBridge.syncSearchKeyword(url);
+        send("Page.navigate", Map.of("url", url));
+    }
+
+    public void setListening(boolean on) {
+        listening = on;
+        if (on) {
+            send("Network.setCacheDisabled", Map.of("cacheDisabled", false));
+        }
+        emitState();
+    }
+
+    /** 后端驱动执行脚本并同步等结果；异常或超时返回空串，不抛给调用方。 */
+    public String evaluate(String expression, long timeoutMs) {
+        if (expression == null || expression.isBlank()) {
+            return "";
+        }
+        java.util.concurrent.CompletableFuture<String> future = new java.util.concurrent.CompletableFuture<>();
+        long id = cmdId.incrementAndGet();
+        callbacks.put(id, resp -> future.complete(
+                resp.path("result").path("result").path("value").asText("")));
+        write(Map.of("id", id, "method", "Runtime.evaluate",
+                "params", Map.of("expression", expression, "returnByValue", true)));
+        try {
+            return future.get(Math.max(500, timeoutMs), java.util.concurrent.TimeUnit.MILLISECONDS);
+        } catch (Exception ex) {
+            callbacks.remove(id);
+            return "";
+        }
+    }
+
+    /** 向后端驱动以外的地方（前端页面）推一条消息；没人看时直接丢弃。 */
+    public void push(Map<String, Object> msg) {
+        emit(msg);
     }
 
     /* ================= 前端消息入口 ================= */
@@ -295,7 +362,7 @@ public class CdpSession implements AutoCloseable {
      * 重启一次；两次重启之间至少隔 15 秒，避免来回抖。
      */
     private void startFrameWatchdog() {
-        SCHED.scheduleWithFixedDelay(() -> {
+        frameWatchdog = SCHED.scheduleWithFixedDelay(() -> {
             if (closed || !attached) {
                 return;
             }
@@ -317,7 +384,7 @@ public class CdpSession implements AutoCloseable {
             return;
         }
         shotLoopOn = true;
-        SCHED.scheduleWithFixedDelay(() -> {
+        shotFallback = SCHED.scheduleWithFixedDelay(() -> {
             try {
                 pollScreenshot();
             } catch (Exception ex) {
@@ -387,7 +454,9 @@ public class CdpSession implements AutoCloseable {
             return;
         }
         long id = cmdId.incrementAndGet();
-        callbacks.put(id, resp -> ingestBridge.handleBody(resp, url, this::emit));
+        // 响应体解析和入库扔到异步队列，别让一次 2000 条的响应堵住 CDP 回调线程
+        callbacks.put(id, resp -> INGEST_EXECUTOR.submit(
+                () -> ingestBridge.handleBody(resp, url, this::emit)));
         write(Map.of("id", id, "method", "Network.getResponseBody",
                 "params", Map.of("requestId", requestId)));
     }
@@ -410,15 +479,24 @@ public class CdpSession implements AutoCloseable {
         if (socket == null || closed) {
             return;
         }
+        String text;
         try {
-            socket.sendText(mapper.writeValueAsString(msg), true).join();
-            sendFailures = 0;
+            text = mapper.writeValueAsString(msg);
         } catch (Exception ex) {
-            if (++sendFailures >= 3) {
+            log.debug("CDP 消息序列化失败 {}: {}", msg.get("method"), ex.getMessage());
+            return;
+        }
+        // 不 join：这里跑在 CDP 回调线程上，同步等发送完成会阻塞自己的接收循环
+        socket.sendText(text, true).whenComplete((r, ex) -> {
+            if (ex == null) {
+                sendFailures.set(0);
+                return;
+            }
+            if (sendFailures.incrementAndGet() >= 3) {
                 markDead("连续发送失败：" + ex.getMessage());
             }
             log.debug("CDP 发送失败 {}: {}", msg.get("method"), ex.getMessage());
-        }
+        });
     }
 
     private void emitState() {
@@ -446,6 +524,7 @@ public class CdpSession implements AutoCloseable {
     @Override
     public void close() {
         closed = true;
+        cancelSchedules();
         WebSocket socket = ws;
         if (socket != null) {
             try {
@@ -456,12 +535,25 @@ public class CdpSession implements AutoCloseable {
         }
     }
 
+    /** 取消本会话挂的两个周期任务，防止静态调度池累积僵尸任务。 */
+    private void cancelSchedules() {
+        java.util.concurrent.ScheduledFuture<?> watchdog = frameWatchdog;
+        if (watchdog != null) {
+            watchdog.cancel(false);
+        }
+        java.util.concurrent.ScheduledFuture<?> fallback = shotFallback;
+        if (fallback != null) {
+            fallback.cancel(false);
+        }
+    }
+
     /** 通道已死：标记关闭并通知槽位管理器重建，否则前端会一直显示「已连接」却收不到任何画面。 */
     private void markDead(String reason) {
         if (closed) {
             return;
         }
         closed = true;
+        cancelSchedules();
         log.warn("{} 采集通道失效：{}", terminalCode, reason);
         Runnable callback = onDead;
         if (callback != null) {
