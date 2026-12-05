@@ -342,6 +342,18 @@ export const api = {
       body: JSON.stringify({ reason: reason || '' })
     })
   },
+  cdpActiveAlerts() {
+    return request('/api/v1/cdp/alerts/active')
+  },
+  cdpCollectSchedules(terminalId) {
+    return request('/api/v1/cdp/schedules?' + qs({ terminalId }))
+  },
+  saveCdpCollectSchedule(body) {
+    return request('/api/v1/cdp/schedules', { method: 'POST', body: JSON.stringify(body) })
+  },
+  deleteCdpCollectSchedule(id) {
+    return request('/api/v1/cdp/schedules/' + id, { method: 'DELETE' })
+  },
   dailyTasks(date) {
     return request('/api/v1/daily-tasks?' + qs({ date }))
   },

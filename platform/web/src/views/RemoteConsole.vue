@@ -260,6 +260,7 @@ function onTerminalChange() {
   loadDouyinStatus()
   loadTasks()
   refreshDriver()
+  loadSchedule()
 }
 
 function pushEvent(text, kind = 'info') {
@@ -608,6 +609,103 @@ async function stopDriver() {
   }
 }
 
+/* ============ 采集告警 ============ */
+const alerts = ref([])
+let lastAlertPollAt = 0
+
+async function loadAlerts() {
+  try {
+    const r = await api.cdpActiveAlerts()
+    alerts.value = (r && r.data) || []
+  } catch (e) {
+    /* 告警接口异常不影响采集 */
+  }
+}
+
+/* ============ 定时采集（当前终端 + 当前槽位） ============ */
+const scheduleRule = ref(null)
+const scheduleSaving = ref(false)
+const weekdayOptions = [
+  { label: '一', value: 1 }, { label: '二', value: 2 }, { label: '三', value: 3 },
+  { label: '四', value: 4 }, { label: '五', value: 5 }, { label: '六', value: 6 },
+  { label: '日', value: 7 }
+]
+const scheduleForm = ref({ enabled: false, weekdays: [1, 2, 3, 4, 5], startTime: '09:00', endTime: '18:00', keyword: '' })
+
+function resetScheduleForm() {
+  scheduleForm.value = { enabled: false, weekdays: [1, 2, 3, 4, 5], startTime: '09:00', endTime: '18:00', keyword: '' }
+}
+
+async function loadSchedule() {
+  if (!terminalId.value || !props.slot) return
+  try {
+    const r = await api.cdpCollectSchedules(terminalId.value)
+    const rows = (r && r.data) || []
+    const row = rows.find(item => item.slot === props.slot) || null
+    scheduleRule.value = row
+    if (row) {
+      scheduleForm.value = {
+        enabled: Number(row.enabled) === 1,
+        weekdays: String(row.weekdays || '').split(',').map(Number).filter(n => n >= 1 && n <= 7),
+        startTime: String(row.start_time || '09:00').slice(0, 5),
+        endTime: String(row.end_time || '18:00').slice(0, 5),
+        keyword: row.keyword || ''
+      }
+    } else {
+      resetScheduleForm()
+    }
+  } catch (e) {
+    /* 规则加载失败不阻塞采集 */
+  }
+}
+
+async function saveSchedule() {
+  if (!terminalId.value) {
+    ElMessage.warning('先选择采集终端')
+    return
+  }
+  if (!scheduleForm.value.weekdays.length) {
+    ElMessage.warning('至少选择一个星期')
+    return
+  }
+  scheduleSaving.value = true
+  try {
+    const r = await api.saveCdpCollectSchedule({
+      terminalId: terminalId.value,
+      slot: props.slot,
+      weekdays: scheduleForm.value.weekdays.join(','),
+      startTime: scheduleForm.value.startTime,
+      endTime: scheduleForm.value.endTime,
+      keyword: scheduleForm.value.keyword.trim(),
+      enabled: scheduleForm.value.enabled
+    })
+    scheduleRule.value = (r && r.data) || null
+    pushEvent('定时采集规则已保存')
+    ElMessage.success('定时采集规则已保存')
+  } catch (e) {
+    ElMessage.error(e.message)
+  } finally {
+    scheduleSaving.value = false
+  }
+}
+
+async function deleteSchedule() {
+  if (!scheduleRule.value) return
+  try {
+    await ElMessageBox.confirm('删除当前槽位的定时采集规则？', '确认删除', { type: 'warning' })
+  } catch (e) {
+    return
+  }
+  try {
+    await api.deleteCdpCollectSchedule(scheduleRule.value.id)
+    scheduleRule.value = null
+    resetScheduleForm()
+    ElMessage.success('已删除')
+  } catch (e) {
+    ElMessage.error(e.message)
+  }
+}
+
 async function doSearch() {
   const word = keyword.value.trim()
   if (!word) {
@@ -757,6 +855,8 @@ onMounted(async () => {
   loadDouyinStatus()
   loadTasks()
   loadKeywordOptions()
+  loadAlerts()
+  loadSchedule()
   if (terminalId.value && !ws) connect()
   startTimers()
 })
@@ -775,6 +875,10 @@ function startTimers() {
     if (Date.now() - lastDriverPollAt > 3000) {
       lastDriverPollAt = Date.now()
       refreshDriver()
+    }
+    if (Date.now() - lastAlertPollAt > 30000) {
+      lastAlertPollAt = Date.now()
+      loadAlerts()
     }
   }, 1000)
   douyinTimer = setInterval(loadDouyinStatus, 60000)
@@ -871,6 +975,14 @@ const lastLogin = localStorage.getItem('dya_last_login') || ''
         <el-button v-if="wsState === 'ready'" size="small" @click="disconnect">断开</el-button>
         <el-button v-else size="small" type="primary" @click="connect">连接</el-button>
         <el-button v-if="isAdmin" size="small" plain @click="openManage">终端管理</el-button>
+      </div>
+    </div>
+
+    <!-- 采集告警：后端巡检发现的问题，恢复后自动消失 -->
+    <div v-if="alerts.length" class="alert-bar">
+      <div v-for="a in alerts" :key="a.key" class="alert-item">
+        <span class="alert-title">{{ a.title }}</span>
+        <span class="alert-msg">{{ a.message }}</span>
       </div>
     </div>
 
@@ -1051,6 +1163,35 @@ const lastLogin = localStorage.getItem('dya_last_login') || ''
                      @click="driverRunning ? stopDriver() : startDriver()">
             {{ driverRunning ? '停止下滑' : '开始下滑' }}
           </el-button>
+        </div>
+
+        <div class="action-group">
+          <div class="group-label">
+            定时采集
+            <span class="unit">
+              {{ scheduleRule ? (Number(scheduleRule.enabled) === 1 ? '已启用' : '已停用') : '未配置' }}
+            </span>
+          </div>
+          <div class="sched-row">
+            <el-switch v-model="scheduleForm.enabled" active-text="启用" />
+            <el-time-select v-model="scheduleForm.startTime" start="00:00" step="00:30" end="23:30"
+                            placeholder="开始" style="width: 108px" />
+            <span class="unit">至</span>
+            <el-time-select v-model="scheduleForm.endTime" start="00:00" step="00:30" end="23:30"
+                            placeholder="结束" style="width: 108px" />
+          </div>
+          <el-checkbox-group v-model="scheduleForm.weekdays" size="small" class="sched-days">
+            <el-checkbox-button v-for="d in weekdayOptions" :key="d.value" :value="d.value">
+              {{ d.label }}
+            </el-checkbox-button>
+          </el-checkbox-group>
+          <div class="sched-row">
+            <el-input v-model="scheduleForm.keyword" :disabled="props.slot !== 'search'"
+                      placeholder="搜索词，留空自动取词库" />
+            <el-button type="primary" plain :loading="scheduleSaving" @click="saveSchedule">保存</el-button>
+            <el-button v-if="scheduleRule" link type="danger" @click="deleteSchedule">删除</el-button>
+          </div>
+          <div class="hint">窗口内驱动被停会自动重新拉起；想彻底停就关掉启用开关。</div>
         </div>
 
         <div class="action-group" v-if="props.slot !== 'feed'">
@@ -1332,6 +1473,26 @@ const lastLogin = localStorage.getItem('dya_last_login') || ''
 .kw-chip.lv-yellow { border-color: rgba(210,162,76,.55); background: rgba(245,199,106,.20); color: #8a5a12; }
 .kw-chip.lv-red { border-color: rgba(220,80,80,.45); background: rgba(220,80,80,.10); color: #c0392b; }
 .hint { font-size: 11px; color: var(--dya-muted); line-height: 1.7; margin: 2px 0; }
+
+/* 采集告警横幅 */
+.alert-bar {
+  background: rgba(220, 80, 80, .07);
+  border: 1px solid rgba(220, 80, 80, .3);
+  border-radius: 10px;
+  padding: 10px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.alert-item { display: flex; gap: 10px; font-size: 12px; color: #c0392b; align-items: baseline; }
+.alert-title { font-weight: 600; flex: none; }
+.alert-msg { line-height: 1.6; }
+
+/* 定时采集 */
+.sched-row { display: flex; align-items: center; gap: 8px; }
+.sched-row :deep(.el-input) { flex: 1; }
+.sched-days { display: flex; flex-wrap: wrap; gap: 4px; }
+.sched-days :deep(.el-checkbox-button__inner) { padding: 4px 9px; }
 
 .launch { padding: 10px 12px; border-radius: 10px; background: rgba(43, 76, 255, .05); }
 .launch-title { font-size: 11px; color: var(--dya-muted); margin-bottom: 6px; }

@@ -122,6 +122,11 @@ public class CdpSession implements AutoCloseable {
         return ingestBridge.ingestedTotal();
     }
 
+    /** 最近一次入库时间戳，告警巡检用。 */
+    public long getLastIngestAt() {
+        return ingestBridge.lastIngestAt();
+    }
+
     /** 采集口径计数，前端重连后回填用。 */
     public Map<String, Object> stats() {
         return ingestBridge.stats();

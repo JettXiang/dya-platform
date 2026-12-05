@@ -14,6 +14,9 @@ import org.springframework.web.socket.TextMessage;
 import org.springframework.web.socket.WebSocketSession;
 import org.springframework.web.socket.handler.TextWebSocketHandler;
 
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.Executors;
@@ -218,6 +221,25 @@ public class CdpWebSocketHandler extends TextWebSocketHandler {
         SlotRuntime rt = slots.get(terminalId + ":" + slot);
         CdpScrollDriver driver = rt == null ? null : rt.driver;
         return driver == null ? null : driver.stop(reason);
+    }
+
+    /** 告警巡检用：内存快照各槽位驱动状态，不触发建连。 */
+    public List<Map<String, Object>> driverSnapshots() {
+        List<Map<String, Object>> out = new ArrayList<>();
+        slots.forEach((key, rt) -> {
+            CdpScrollDriver driver = rt.driver;
+            if (driver == null) {
+                return;
+            }
+            Map<String, Object> row = new LinkedHashMap<>(driver.status());
+            int idx = key.indexOf(':');
+            row.put("terminalId", idx > 0 ? key.substring(0, idx) : key);
+            CdpSession cdp = rt.cdp;
+            row.put("lastIngestAt", cdp == null ? 0L : cdp.getLastIngestAt());
+            row.put("sessionAlive", cdp != null && cdp.isAlive());
+            out.add(row);
+        });
+        return out;
     }
 
     /** 查询驱动状态；还没创建过就返回 null（前端按 IDLE 显示）。 */

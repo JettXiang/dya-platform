@@ -30,6 +30,8 @@ class CdpIngestBridge {
     private volatile int mixHitTotal;
     private volatile int aiHitTotal;
     private volatile int droppedTotal;
+    /** 最近一次真正入库的时间：告警巡检用它判断「长时间无入库」。 */
+    private volatile long lastIngestAt;
 
     CdpIngestBridge(VideoIngestService ingest, ObjectMapper mapper, String collector, String terminalCode) {
         this.ingest = ingest;
@@ -60,6 +62,10 @@ class CdpIngestBridge {
 
     int ingestedTotal() {
         return ingestedTotal;
+    }
+
+    long lastIngestAt() {
+        return lastIngestAt;
     }
 
     Map<String, Object> stats() {
@@ -161,6 +167,9 @@ class CdpIngestBridge {
             return;
         }
         ingestedTotal += inserted;
+        if (inserted > 0) {
+            lastIngestAt = System.currentTimeMillis();
+        }
         Map<String, Object> msg = new LinkedHashMap<>();
         msg.put("type", "ingested");
         msg.put("count", qualified.size());
