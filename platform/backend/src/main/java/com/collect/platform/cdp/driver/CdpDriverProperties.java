@@ -53,6 +53,69 @@ public class CdpDriverProperties {
     /** 通道断开后的重连等待上限。 */
     private long offlineBackoffMaxMs = 60000;
 
+    /* ================= 行为拟人化 ================= */
+
+    /** 下滑间隔随机抖动比例（0.4 = ±40%），让节奏不是固定值。 */
+    private double intervalJitter = 0.4;
+
+    /** 单次滚动距离随机下限（像素）。 */
+    private int wheelMinDistance = 520;
+
+    /** 单次滚动距离随机上限（像素）。 */
+    private int wheelMaxDistance = 900;
+
+    /** 每滚多少屏随机休息一次，0 表示不休息。 */
+    private int restEveryScreens = 12;
+
+    /** 随机休息时长下限。 */
+    private long restMinMs = 10000;
+
+    /** 随机休息时长上限。 */
+    private long restMaxMs = 20000;
+
+    /** 夜间（22:00-08:00）是否自动降频。 */
+    private boolean nightSlowdown = true;
+
+    /** 夜间间隔放大倍数。 */
+    private double nightSlowdownFactor = 1.5;
+
+    /* ================= 养号模式：点进详情观看 ================= */
+
+    /** 养号模式总开关：下滑过程中点进视频观看。 */
+    private boolean watchEnabled = true;
+
+    /** 每屏点击进详情的概率（0~1）。 */
+    private double clickProbability = 0.25;
+
+    /** 观看比例：按视频时长的百分比看。 */
+    private double watchRatio = 0.85;
+
+    /** 单次观看最短时长，短视频也至少停这么久。 */
+    private long minWatchMs = 8000;
+
+    /** 单次观看最长时长，长视频按这个截断。 */
+    private long maxWatchMs = 45000;
+
+    /** 点击后等待详情页加载的时间。 */
+    private long detailLoadWaitMs = 2500;
+
+    /* ================= 三连养号（默认关闭，小号灰度时打开） ================= */
+
+    /** 点赞/收藏/关注总开关，默认关闭。 */
+    private boolean interactEnabled = false;
+
+    /** 点赞概率。 */
+    private double likeProbability = 0.5;
+
+    /** 收藏概率。 */
+    private double collectProbability = 0.25;
+
+    /** 关注概率。 */
+    private double followProbability = 0.1;
+
+    /** 每天三连总次数上限，超过当天不再互动。 */
+    private int dailyInteractLimit = 100;
+
     public boolean isEnabled() {
         return enabled;
     }
@@ -163,5 +226,157 @@ public class CdpDriverProperties {
 
     public void setOfflineBackoffMaxMs(long offlineBackoffMaxMs) {
         this.offlineBackoffMaxMs = offlineBackoffMaxMs;
+    }
+
+    public double getIntervalJitter() {
+        return intervalJitter;
+    }
+
+    public void setIntervalJitter(double intervalJitter) {
+        this.intervalJitter = intervalJitter;
+    }
+
+    public int getWheelMinDistance() {
+        return wheelMinDistance;
+    }
+
+    public void setWheelMinDistance(int wheelMinDistance) {
+        this.wheelMinDistance = wheelMinDistance;
+    }
+
+    public int getWheelMaxDistance() {
+        return wheelMaxDistance;
+    }
+
+    public void setWheelMaxDistance(int wheelMaxDistance) {
+        this.wheelMaxDistance = wheelMaxDistance;
+    }
+
+    public int getRestEveryScreens() {
+        return restEveryScreens;
+    }
+
+    public void setRestEveryScreens(int restEveryScreens) {
+        this.restEveryScreens = restEveryScreens;
+    }
+
+    public long getRestMinMs() {
+        return restMinMs;
+    }
+
+    public void setRestMinMs(long restMinMs) {
+        this.restMinMs = restMinMs;
+    }
+
+    public long getRestMaxMs() {
+        return restMaxMs;
+    }
+
+    public void setRestMaxMs(long restMaxMs) {
+        this.restMaxMs = restMaxMs;
+    }
+
+    public boolean isNightSlowdown() {
+        return nightSlowdown;
+    }
+
+    public void setNightSlowdown(boolean nightSlowdown) {
+        this.nightSlowdown = nightSlowdown;
+    }
+
+    public double getNightSlowdownFactor() {
+        return nightSlowdownFactor;
+    }
+
+    public void setNightSlowdownFactor(double nightSlowdownFactor) {
+        this.nightSlowdownFactor = nightSlowdownFactor;
+    }
+
+    public boolean isWatchEnabled() {
+        return watchEnabled;
+    }
+
+    public void setWatchEnabled(boolean watchEnabled) {
+        this.watchEnabled = watchEnabled;
+    }
+
+    public double getClickProbability() {
+        return clickProbability;
+    }
+
+    public void setClickProbability(double clickProbability) {
+        this.clickProbability = clickProbability;
+    }
+
+    public double getWatchRatio() {
+        return watchRatio;
+    }
+
+    public void setWatchRatio(double watchRatio) {
+        this.watchRatio = watchRatio;
+    }
+
+    public long getMinWatchMs() {
+        return minWatchMs;
+    }
+
+    public void setMinWatchMs(long minWatchMs) {
+        this.minWatchMs = minWatchMs;
+    }
+
+    public long getMaxWatchMs() {
+        return maxWatchMs;
+    }
+
+    public void setMaxWatchMs(long maxWatchMs) {
+        this.maxWatchMs = maxWatchMs;
+    }
+
+    public long getDetailLoadWaitMs() {
+        return detailLoadWaitMs;
+    }
+
+    public void setDetailLoadWaitMs(long detailLoadWaitMs) {
+        this.detailLoadWaitMs = detailLoadWaitMs;
+    }
+
+    public boolean isInteractEnabled() {
+        return interactEnabled;
+    }
+
+    public void setInteractEnabled(boolean interactEnabled) {
+        this.interactEnabled = interactEnabled;
+    }
+
+    public double getLikeProbability() {
+        return likeProbability;
+    }
+
+    public void setLikeProbability(double likeProbability) {
+        this.likeProbability = likeProbability;
+    }
+
+    public double getCollectProbability() {
+        return collectProbability;
+    }
+
+    public void setCollectProbability(double collectProbability) {
+        this.collectProbability = collectProbability;
+    }
+
+    public double getFollowProbability() {
+        return followProbability;
+    }
+
+    public void setFollowProbability(double followProbability) {
+        this.followProbability = followProbability;
+    }
+
+    public int getDailyInteractLimit() {
+        return dailyInteractLimit;
+    }
+
+    public void setDailyInteractLimit(int dailyInteractLimit) {
+        this.dailyInteractLimit = dailyInteractLimit;
     }
 }

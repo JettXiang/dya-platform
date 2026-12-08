@@ -59,7 +59,8 @@ app:
       # 下滑循环下沉到后端的总开关
       enabled: ${CDP_DRIVER_ENABLED:true}
       feed-interval-ms: 1800
-      search-base-interval-ms: 3600
+      # 搜索页基准间隔：5 秒起步，自适应上限 8 秒，配合抖动避免固定节奏触发风控
+      search-base-interval-ms: 5000
       search-max-interval-ms: 8000
       search-max-duration-ms: 300000
       switch-search-after: 30
@@ -71,6 +72,28 @@ app:
       blocked-probe-ms: 8000
       offline-backoff-start-ms: 5000
       offline-backoff-max-ms: 60000
+      # 行为拟人化：间隔抖动、滚动距离随机、随机休息、夜间降频
+      interval-jitter: 0.4
+      wheel-min-distance: 520
+      wheel-max-distance: 900
+      rest-every-screens: 12
+      rest-min-ms: 10000
+      rest-max-ms: 20000
+      night-slowdown: true
+      night-slowdown-factor: 1.5
+      # 养号模式：下滑中点进视频观看（搜索页生效）
+      watch-enabled: ${CDP_DRIVER_WATCH_ENABLED:true}
+      click-probability: 0.25
+      watch-ratio: 0.85
+      min-watch-ms: 8000
+      max-watch-ms: 45000
+      detail-load-wait-ms: 2500
+      # 三连养号：默认关闭，小号灰度时把 interact-enabled 打开
+      interact-enabled: ${CDP_DRIVER_INTERACT_ENABLED:false}
+      like-probability: 0.5
+      collect-probability: 0.25
+      follow-probability: 0.1
+      daily-interact-limit: 100
   worker:
     # 与 systemd TimeoutStartSec 对应的判定阈值
     timeout-start-sec: 240

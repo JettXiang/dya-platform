@@ -542,7 +542,7 @@ function applySearchFilters() {
 /* 状态：IDLE 未启动 / RUNNING 下滑中 / PAUSED_BLOCKED 等人工过验证 /
  * PAUSED_OFFLINE 自动重连中 / STOPPED 已停止（搜索 3 分钟后会自动续跑） */
 const driverState = ref({ state: 'IDLE', message: '未启动', screens: 0, keyword: '', delayMs: 0, remainMs: 0 })
-const driverRunning = computed(() => ['RUNNING', 'PAUSED_BLOCKED', 'PAUSED_OFFLINE'].includes(driverState.value.state))
+const driverRunning = computed(() => ['RUNNING', 'WATCHING', 'PAUSED_BLOCKED', 'PAUSED_OFFLINE'].includes(driverState.value.state))
 /* 每秒用 nowTick 触发重算，让倒计时本地递减，而不是等 3 秒一次的轮询 */
 const nowTick = ref(Date.now())
 let remainBaseAt = 0
@@ -570,7 +570,10 @@ function applyDriver(d) {
   if (d.remainMs !== undefined) remainBaseAt = Date.now()
   if (d.message && d.message !== lastDriverMessage) {
     lastDriverMessage = d.message
-    pushEvent(d.message, d.state === 'PAUSED_BLOCKED' || d.state === 'PAUSED_OFFLINE' ? 'bad' : 'info')
+    // 观看进度每 5 秒变一次，不写事件流，避免刷屏
+    if (!String(d.message).includes('养号观看中')) {
+      pushEvent(d.message, d.state === 'PAUSED_BLOCKED' || d.state === 'PAUSED_OFFLINE' ? 'bad' : 'info')
+    }
   }
   if (d.state === 'RUNNING' && d.keyword) keyword.value = d.keyword
 }
@@ -682,11 +685,26 @@ async function saveSchedule() {
     scheduleRule.value = (r && r.data) || null
     pushEvent('定时采集规则已保存')
     ElMessage.success('定时采集规则已保存')
+    return true
   } catch (e) {
     ElMessage.error(e.message)
+    return false
   } finally {
     scheduleSaving.value = false
   }
+}
+
+/** 顶部总开关：已有规则时立即生效；首次配置需点保存。 */
+async function onScheduleToggle() {
+  if (!scheduleRule.value) {
+    return
+  }
+  const ok = await saveSchedule()
+  if (!ok) {
+    loadSchedule()
+    return
+  }
+  pushEvent(scheduleForm.value.enabled ? '定时采集总开关已打开' : '定时采集总开关已关闭')
 }
 
 async function deleteSchedule() {
@@ -986,6 +1004,51 @@ const lastLogin = localStorage.getItem('dya_last_login') || ''
       </div>
     </div>
 
+    <!-- 定时采集：总开关 + 宽松配置 -->
+    <div class="dya-card schedule-card">
+      <div class="sched-head">
+        <div>
+          <div class="card-eyebrow">AUTO COLLECTION</div>
+          <div class="card-title">定时采集</div>
+        </div>
+        <div class="sched-head-right">
+          <span class="unit">
+            {{ scheduleRule ? (Number(scheduleRule.enabled) === 1 ? '已启用' : '已停用') : '未配置' }}
+          </span>
+          <el-switch v-model="scheduleForm.enabled" size="large" active-text="总开关"
+                     @change="onScheduleToggle" />
+        </div>
+      </div>
+      <transition name="sched-expand">
+        <div v-if="scheduleForm.enabled" class="sched-body">
+          <div class="sched-field">
+            <span class="sched-label">采集时段</span>
+            <el-time-select v-model="scheduleForm.startTime" start="00:00" step="00:30" end="23:30"
+                            placeholder="开始" style="width: 120px" />
+            <span class="unit">至</span>
+            <el-time-select v-model="scheduleForm.endTime" start="00:00" step="00:30" end="23:30"
+                            placeholder="结束" style="width: 120px" />
+          </div>
+          <div class="sched-field">
+            <span class="sched-label">重复</span>
+            <el-checkbox-group v-model="scheduleForm.weekdays" size="small" class="sched-days">
+              <el-checkbox-button v-for="d in weekdayOptions" :key="d.value" :value="d.value">
+                {{ d.label }}
+              </el-checkbox-button>
+            </el-checkbox-group>
+          </div>
+          <div class="sched-field" v-if="props.slot === 'search'">
+            <span class="sched-label">搜索词</span>
+            <el-input v-model="scheduleForm.keyword" placeholder="留空自动取词库" style="width: 220px" />
+          </div>
+          <div class="sched-actions">
+            <el-button plain :loading="scheduleSaving" @click="saveSchedule">保存</el-button>
+            <el-button v-if="scheduleRule" link type="danger" @click="deleteSchedule">删除规则</el-button>
+          </div>
+        </div>
+      </transition>
+    </div>
+
     <!-- 记忆行：已登录身份 -->
     <div class="dya-card memory">
       <div class="avatar">{{ (me.name || me.code || 'U').slice(0, 1) }}</div>
@@ -1155,6 +1218,7 @@ const lastLogin = localStorage.getItem('dya_last_login') || ''
               {{ driverRunning
                 ? (driverState.state === 'PAUSED_BLOCKED' ? '等待人工过验证，过完自动继续'
                   : driverState.state === 'PAUSED_OFFLINE' ? '通道断开，自动重连中'
+                  : driverState.state === 'WATCHING' ? driverState.message
                   : (props.slot === 'search' ? '剩余 ' + driverRemain : '运行中，手动停止'))
                 : (props.slot === 'search' ? '单次上限 5 分钟 · 关页也会继续跑' : '不限时 · 关页也会继续跑') }}
             </span>
@@ -1163,35 +1227,6 @@ const lastLogin = localStorage.getItem('dya_last_login') || ''
                      @click="driverRunning ? stopDriver() : startDriver()">
             {{ driverRunning ? '停止下滑' : '开始下滑' }}
           </el-button>
-        </div>
-
-        <div class="action-group">
-          <div class="group-label">
-            定时采集
-            <span class="unit">
-              {{ scheduleRule ? (Number(scheduleRule.enabled) === 1 ? '已启用' : '已停用') : '未配置' }}
-            </span>
-          </div>
-          <div class="sched-row">
-            <el-switch v-model="scheduleForm.enabled" active-text="启用" />
-            <el-time-select v-model="scheduleForm.startTime" start="00:00" step="00:30" end="23:30"
-                            placeholder="开始" style="width: 108px" />
-            <span class="unit">至</span>
-            <el-time-select v-model="scheduleForm.endTime" start="00:00" step="00:30" end="23:30"
-                            placeholder="结束" style="width: 108px" />
-          </div>
-          <el-checkbox-group v-model="scheduleForm.weekdays" size="small" class="sched-days">
-            <el-checkbox-button v-for="d in weekdayOptions" :key="d.value" :value="d.value">
-              {{ d.label }}
-            </el-checkbox-button>
-          </el-checkbox-group>
-          <div class="sched-row">
-            <el-input v-model="scheduleForm.keyword" :disabled="props.slot !== 'search'"
-                      placeholder="搜索词，留空自动取词库" />
-            <el-button type="primary" plain :loading="scheduleSaving" @click="saveSchedule">保存</el-button>
-            <el-button v-if="scheduleRule" link type="danger" @click="deleteSchedule">删除</el-button>
-          </div>
-          <div class="hint">窗口内驱动被停会自动重新拉起；想彻底停就关掉启用开关。</div>
         </div>
 
         <div class="action-group" v-if="props.slot !== 'feed'">
@@ -1332,6 +1367,18 @@ const lastLogin = localStorage.getItem('dya_last_login') || ''
 
 <style scoped>
 .console { display: flex; flex-direction: column; gap: 14px; }
+
+/* 星期选择组：拆成独立的圆形按钮（胶囊全局样式已覆盖普通按钮） */
+.sched-days :deep(.el-checkbox-button) {
+  margin-right: 4px;
+}
+.sched-days :deep(.el-checkbox-button__inner) {
+  border-radius: 999px;
+  border-left: 1px solid var(--el-checkbox-button-border-color, #dcdfe6);
+}
+.sched-days :deep(.el-checkbox-button:last-child) {
+  margin-right: 0;
+}
 
 .head { display: flex; align-items: center; justify-content: space-between; padding: 16px 18px; }
 .head-right { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
@@ -1488,9 +1535,27 @@ const lastLogin = localStorage.getItem('dya_last_login') || ''
 .alert-title { font-weight: 600; flex: none; }
 .alert-msg { line-height: 1.6; }
 
-/* 定时采集 */
-.sched-row { display: flex; align-items: center; gap: 8px; }
-.sched-row :deep(.el-input) { flex: 1; }
+/* 定时采集：顶部总开关 + 宽松配置 */
+.schedule-card { padding: 16px 18px; }
+.sched-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.sched-head-right { display: flex; align-items: center; gap: 12px; }
+.sched-body { display: flex; flex-wrap: wrap; align-items: center; gap: 16px 28px; margin-top: 16px; overflow: hidden; }
+/* 展开/收起过渡：放慢一些，高度、透明度、位移一起动 */
+.sched-expand-enter-active,
+.sched-expand-leave-active {
+  transition: opacity .32s ease, transform .32s ease, max-height .4s ease, margin-top .4s ease;
+  max-height: 320px;
+}
+.sched-expand-enter-from,
+.sched-expand-leave-to {
+  opacity: 0;
+  transform: translateY(-8px);
+  max-height: 0;
+  margin-top: 0;
+}
+.sched-field { display: flex; align-items: center; gap: 8px; }
+.sched-label { font-size: 12px; color: var(--dya-muted); flex: none; }
+.sched-actions { margin-left: auto; display: flex; align-items: center; gap: 8px; }
 .sched-days { display: flex; flex-wrap: wrap; gap: 4px; }
 .sched-days :deep(.el-checkbox-button__inner) { padding: 4px 9px; }
 

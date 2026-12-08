@@ -171,6 +171,24 @@ public class CdpSession implements AutoCloseable {
                 "deltaX", 0, "deltaY", deltaY));
     }
 
+    /** 鼠标移动到坐标：模拟真实轨迹，点击前先移过去。 */
+    public void moveTo(double x, double y) {
+        send("Input.dispatchMouseEvent", Map.of(
+                "type", "mouseMoved", "x", x, "y", y,
+                "button", "none", "buttons", 0));
+    }
+
+    /** 在坐标点击一次：移动 → 按下 → 抬起，走真实鼠标事件而不是 JS click。 */
+    public void clickAt(double x, double y) {
+        moveTo(x, y);
+        send("Input.dispatchMouseEvent", Map.of(
+                "type", "mousePressed", "x", x, "y", y,
+                "button", "left", "buttons", 1, "clickCount", 1));
+        send("Input.dispatchMouseEvent", Map.of(
+                "type", "mouseReleased", "x", x, "y", y,
+                "button", "left", "buttons", 0, "clickCount", 1));
+    }
+
     public void navigateTo(String url) {
         ingestBridge.syncSearchKeyword(url);
         send("Page.navigate", Map.of("url", url));

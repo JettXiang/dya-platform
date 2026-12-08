@@ -10,6 +10,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.ThreadLocalRandom;
 import java.util.concurrent.TimeUnit;
 import java.util.function.Supplier;
 
@@ -28,7 +29,7 @@ import java.util.function.Supplier;
  */
 public class CdpScrollDriver {
 
-    public enum State { IDLE, RUNNING, PAUSED_BLOCKED, PAUSED_OFFLINE, STOPPED }
+    public enum State { IDLE, RUNNING, WATCHING, PAUSED_BLOCKED, PAUSED_OFFLINE, STOPPED }
 
     private static final Logger log = LoggerFactory.getLogger(CdpScrollDriver.class);
 
@@ -87,7 +88,8 @@ public class CdpScrollDriver {
 
     public boolean isActive() {
         State s = state;
-        return s == State.RUNNING || s == State.PAUSED_BLOCKED || s == State.PAUSED_OFFLINE;
+        return s == State.RUNNING || s == State.WATCHING
+                || s == State.PAUSED_BLOCKED || s == State.PAUSED_OFFLINE;
     }
 
     public boolean isClosed() {
@@ -163,6 +165,7 @@ public class CdpScrollDriver {
         out.put("startedAt", startedAt);
         out.put("pausedAt", pausedAt);
         out.put("offlineFails", offlineFails);
+        out.put("watchEnabled", props.isWatchEnabled());
         long remain = 0;
         if ("search".equals(slot) && isActive() && props.getSearchMaxDurationMs() > 0) {
             remain = Math.max(0, props.getSearchMaxDurationMs() - (System.currentTimeMillis() - startedAt));
@@ -258,7 +261,7 @@ public class CdpScrollDriver {
                 delayMs = (int) baseDelay();
                 pushState(session);
                 log.info("{}:{} 验证已通过，恢复", terminalCode, slot);
-                return Math.max(300, delayMs);
+                return jitteredDelay();
             }
             return Math.max(1000, props.getBlockedProbeMs());
         }
@@ -274,8 +277,20 @@ public class CdpScrollDriver {
         if (closed || !isActive()) {
             return 3000;
         }
-        session.wheel(640, 420, 900);
+        // 滚动距离和鼠标位置随机，避免固定节奏被识别成机器
+        int distance = props.getWheelMinDistance()
+                + ThreadLocalRandom.current().nextInt(
+                        Math.max(1, props.getWheelMaxDistance() - props.getWheelMinDistance() + 1));
+        session.moveTo(500 + ThreadLocalRandom.current().nextDouble() * 320,
+                280 + ThreadLocalRandom.current().nextDouble() * 220);
+        session.wheel(640, 420, distance);
         screens++;
+
+        // 养号模式：滚完一屏后按概率点进视频观看（只在搜索页开）
+        if ("search".equals(slot) && props.isWatchEnabled()
+                && ThreadLocalRandom.current().nextDouble() < props.getClickProbability()) {
+            watchOne(session);
+        }
 
         if ("search".equals(slot)) {
             adjustDelay(session);
@@ -291,7 +306,9 @@ public class CdpScrollDriver {
         if (screens == 1 || screens % 20 == 0) {
             pushState(session);
         }
-        return Math.max(300, delayMs);
+        // 每滚 N 屏随机休息一会儿，模拟人离开一下
+        long rest = restIfDue(session);
+        return rest > 0 ? rest : jitteredDelay();
     }
 
     /* ================= 启动准备 ================= */
@@ -368,6 +385,197 @@ public class CdpScrollDriver {
         message = "已滚 " + screens + " 屏，切栏目：" + name;
         session.evaluate(clickByTextJs(name), 6000);
         pushState(session);
+    }
+
+    /* ================= 养号模式：点进详情观看 ================= */
+
+    /**
+     * 在当前列表里随机挑一个可见视频卡片，用真实鼠标事件点进去，
+     * 按视频时长看 80%~100%（45 秒封顶），然后返回列表继续下滑。
+     * 任何一步找不到元素都直接退回下滑，不卡流程。
+     */
+    private void watchOne(CdpSession session) {
+        sleepMs(1200);
+        if (closed || !isActive()) {
+            return;
+        }
+        String point = session.evaluate(PICK_CARD_JS, 4000);
+        if (point == null || !point.contains(",")) {
+            return;
+        }
+        String[] xy = point.split(",");
+        double x;
+        double y;
+        try {
+            x = Double.parseDouble(xy[0].trim());
+            y = Double.parseDouble(xy[1].trim());
+        } catch (Exception ex) {
+            return;
+        }
+        state = State.WATCHING;
+        message = "养号模式：点进视频观看";
+        pushState(session);
+        log.info("{}:{} 养号点击视频 ({}, {})", terminalCode, slot, Math.round(x), Math.round(y));
+
+        // 分几步移动到目标，模拟真实鼠标轨迹
+        double fromX = 180 + ThreadLocalRandom.current().nextDouble() * 500;
+        double fromY = 180 + ThreadLocalRandom.current().nextDouble() * 320;
+        session.moveTo(fromX, fromY);
+        sleepMs(140);
+        session.moveTo((fromX + x) / 2 + ThreadLocalRandom.current().nextInt(60) - 30,
+                (fromY + y) / 2 + ThreadLocalRandom.current().nextInt(60) - 30);
+        sleepMs(160);
+        session.clickAt(x, y);
+        sleepMs(props.getDetailLoadWaitMs());
+
+        String pageType = session.evaluate(
+                "(()=>{try{return location.href.indexOf('/video/')>-1?'video':'list'}catch(e){return 'list'}})()",
+                3000);
+        if ("video".equals(pageType)) {
+            long watchMs = props.getMinWatchMs();
+            String durationRaw = session.evaluate(
+                    "(()=>{try{var v=document.querySelector('video');"
+                            + "return v&&isFinite(v.duration)?String(v.duration):'0'}catch(e){return '0'}})()",
+                    3000);
+            double duration = 0;
+            try {
+                duration = Double.parseDouble(durationRaw == null ? "0" : durationRaw.trim());
+            } catch (NumberFormatException ignore) {
+                // 读不到时长就按最短观看
+            }
+            if (duration > 0) {
+                long computed = Math.round(duration * props.getWatchRatio() * 1000);
+                watchMs = Math.max(props.getMinWatchMs(), Math.min(props.getMaxWatchMs(), computed));
+            }
+            if (props.isInteractEnabled()) {
+                interact(session);
+            }
+            // 分段观看：期间每秒检查状态，每 5 秒推一次进度
+            long until = System.currentTimeMillis() + watchMs;
+            long nextPush = System.currentTimeMillis();
+            while (System.currentTimeMillis() < until && isActive() && !closed) {
+                sleepMs(1000);
+                long left = Math.max(0, (until - System.currentTimeMillis()) / 1000);
+                if (System.currentTimeMillis() >= nextPush) {
+                    nextPush = System.currentTimeMillis() + 5000;
+                    message = "养号观看中，" + left + " 秒后返回";
+                    pushState(session);
+                    // 观看期间轻微动一下鼠标，避免完全静止
+                    session.moveTo(360 + ThreadLocalRandom.current().nextDouble() * 480,
+                            260 + ThreadLocalRandom.current().nextDouble() * 280);
+                }
+            }
+            // 返回列表页；返回失败就重新导航到当前搜索词
+            session.evaluate("history.back(); 'ok'", 3000);
+            sleepMs(1500);
+            String url = session.getCurrentUrl();
+            if (url == null || !url.contains("/search/")) {
+                if (keyword != null && !keyword.isEmpty()) {
+                    session.navigateTo("https://www.douyin.com/search/" + java.net.URLEncoder.encode(
+                            keyword, java.nio.charset.StandardCharsets.UTF_8));
+                    sleepMs(2000);
+                }
+            }
+        }
+        if (!closed && isActive()) {
+            state = State.RUNNING;
+            message = "观看结束，继续下滑：" + keyword;
+            pushState(session);
+        }
+    }
+
+    /** 三连互动：默认关闭，打开后按概率点赞/收藏/关注，已操作过或找不到按钮就跳过。 */
+    private void interact(CdpSession session) {
+        if (ThreadLocalRandom.current().nextDouble() < props.getLikeProbability()) {
+            clickByLabel(session, "点赞");
+        }
+        sleepMs(1200 + ThreadLocalRandom.current().nextInt(1800));
+        if (ThreadLocalRandom.current().nextDouble() < props.getCollectProbability()) {
+            clickByLabel(session, "收藏");
+        }
+        sleepMs(1200 + ThreadLocalRandom.current().nextInt(1800));
+        if (ThreadLocalRandom.current().nextDouble() < props.getFollowProbability()) {
+            clickByLabel(session, "关注");
+        }
+    }
+
+    /** 按 aria-label / data-e2e 找按钮点击；带「已/取消」前缀说明操作过，跳过避免反复切换。 */
+    private void clickByLabel(CdpSession session, String label) {
+        String js = "(()=>{try{"
+                + "var els=[].slice.call(document.querySelectorAll('[aria-label],[data-e2e]'));"
+                + "var vis=function(el){return el.offsetParent!==null};"
+                + "var get=function(el){return (el.getAttribute('aria-label')||'')+' '+(el.getAttribute('data-e2e')||'')};"
+                + "for(var i=0;i<els.length;i++){var a=get(els[i]);"
+                + "if((a.indexOf('取消" + label + "')>-1||a.indexOf('已" + label + "')>-1)&&vis(els[i]))return 'already'}"
+                + "for(var j=0;j<els.length;j++){var b=get(els[j]);"
+                + "if(b.indexOf('" + label + "')>-1&&vis(els[j])){els[j].click();return 'ok'}}"
+                + "return 'notfound'}catch(e){return 'error'}})()";
+        String result = session.evaluate(js, 3000);
+        log.info("{}:{} 三连 {} -> {}", terminalCode, slot, label, result);
+    }
+
+    /** 列表页随机挑一个完整可见的视频卡片，返回中心坐标 "x,y"；找不到返回空串。 */
+    private static final String PICK_CARD_JS = """
+            (()=>{try{
+              var vh=window.innerHeight,vw=window.innerWidth;
+              var els=[].slice.call(document.querySelectorAll('a[href*="/video/"],li[data-e2e],div[data-e2e]'));
+              var cards=[];
+              for(var i=0;i<els.length;i++){
+                var r=els[i].getBoundingClientRect();
+                if(r.width>180&&r.height>120&&r.top>90&&r.bottom<vh-20&&r.left>=0&&r.right<=vw){
+                  cards.push(r)
+                }
+              }
+              if(!cards.length)return '';
+              var pick=cards[Math.floor(Math.random()*cards.length)];
+              return Math.round(pick.left+pick.width/2)+','+Math.round(pick.top+pick.height/2)
+            }catch(e){return ''}})()
+            """;
+
+    /* ================= 节奏随机化 ================= */
+
+    /** 基准间隔加 ±抖动；夜间再整体放慢。 */
+    private long jitteredDelay() {
+        double jitter = Math.max(0, props.getIntervalJitter());
+        double factor = 1 + (ThreadLocalRandom.current().nextDouble() * 2 - 1) * jitter;
+        long delay = Math.round(Math.max(300, delayMs) * factor);
+        if (props.isNightSlowdown() && isNight()) {
+            delay = Math.round(delay * Math.max(1, props.getNightSlowdownFactor()));
+        }
+        return Math.max(300, delay);
+    }
+
+    /** 到休息点返回休息时长，否则返回 -1。 */
+    private long restIfDue(CdpSession session) {
+        int every = props.getRestEveryScreens();
+        if (every <= 0 || screens <= 0 || screens % every != 0) {
+            return -1;
+        }
+        long min = Math.max(1000, props.getRestMinMs());
+        long max = Math.max(min, props.getRestMaxMs());
+        long rest = min + ThreadLocalRandom.current().nextLong(max - min + 1);
+        message = "已滚 " + screens + " 屏，随机休息 " + Math.round(rest / 1000.0) + " 秒";
+        pushState(session);
+        return rest;
+    }
+
+    private static boolean isNight() {
+        int hour = java.time.LocalTime.now().getHour();
+        return hour >= 22 || hour < 8;
+    }
+
+    /** 可中断的分段等待：驱动被关闭时尽快退出。 */
+    private void sleepMs(long ms) {
+        long until = System.currentTimeMillis() + ms;
+        while (System.currentTimeMillis() < until && !closed) {
+            long left = until - System.currentTimeMillis();
+            try {
+                Thread.sleep(Math.min(250, Math.max(50, left)));
+            } catch (InterruptedException ex) {
+                Thread.currentThread().interrupt();
+                return;
+            }
+        }
     }
 
     /* ================= 自适应 ================= */

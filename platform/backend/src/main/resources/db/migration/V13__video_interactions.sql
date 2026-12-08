@@ -1,0 +1,6 @@
+-- 养号模式：记录视频是否被点赞/收藏/关注，三连默认关闭，灰度时才有数据
+ALTER TABLE videos
+  ADD COLUMN liked TINYINT NOT NULL DEFAULT 0,
+  ADD COLUMN collected TINYINT NOT NULL DEFAULT 0,
+  ADD COLUMN followed TINYINT NOT NULL DEFAULT 0,
+  ADD COLUMN interacted_at DATETIME(3) DEFAULT NULL;

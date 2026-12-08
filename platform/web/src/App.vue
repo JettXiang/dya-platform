@@ -376,6 +376,49 @@ body {
   --el-button-disabled-bg-color: #e8eaf2; --el-button-disabled-border-color: #e8eaf2; --el-button-disabled-text-color: #a3a7b8;
 }
 .el-button.is-link, .el-button.is-text { background: transparent; border-color: transparent; color: var(--dya-accent); }
+
+/* ===== 胶囊按钮 + 液态玻璃（50% 透明） ===== */
+.el-button {
+  border-radius: 999px;
+  /* 液态玻璃：背景模糊 + 饱和度提升 + 内高光 */
+  backdrop-filter: blur(14px) saturate(170%);
+  -webkit-backdrop-filter: blur(14px) saturate(170%);
+  box-shadow: 0 6px 16px rgba(31, 45, 90, .10), inset 0 1px 0 rgba(255, 255, 255, .65);
+  transition: background-color .18s ease, box-shadow .18s ease, transform .12s ease;
+}
+/* 全部按钮统一主色蓝（主色加深版），透明度提高保持玻璃感但不发灰 */
+.el-button:not(.is-link):not(.is-text):not(.is-plain) {
+  --el-button-bg-color: rgba(31, 51, 173, .88);
+  --el-button-border-color: rgba(160, 185, 255, .45);
+  --el-button-text-color: #fff;
+  --el-button-hover-bg-color: rgba(43, 69, 217, .96);
+  --el-button-hover-border-color: rgba(200, 215, 255, .7);
+  --el-button-hover-text-color: #fff;
+  --el-button-active-bg-color: #1f33ad;
+  --el-button-active-border-color: rgba(200, 215, 255, .8);
+}
+/* plain 按钮：白色玻璃 + 主色蓝边字 */
+.el-button.is-plain {
+  --el-button-bg-color: rgba(255, 255, 255, .5);
+  --el-button-hover-bg-color: rgba(255, 255, 255, .68);
+  --el-button-border-color: rgba(43, 69, 217, .45);
+  --el-button-hover-border-color: rgba(43, 69, 217, .7);
+  --el-button-text-color: #2b45d9;
+  --el-button-hover-text-color: #2b45d9;
+}
+/* 链接/文字按钮保持轻量，不做玻璃 */
+.el-button.is-link, .el-button.is-text {
+  border-radius: 6px;
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+  box-shadow: none;
+}
+/* 禁用态去掉玻璃高光，避免看起来还能点 */
+.el-button.is-disabled, .el-button.is-disabled:hover {
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+  box-shadow: none;
+}
 .el-card { --el-card-border-color: var(--dya-line); border-radius: 12px; }
 
 /* 登录页 */

@@ -78,9 +78,16 @@ class CdpIngestBridge {
         return out;
     }
 
-    /** 从搜索结果页 URL 里取关键词（/search/xxx），离开搜索页则清空。 */
+    /** 从搜索结果页 URL 里取关键词（/search/xxx）；详情页保留当前词，其余页面清空。 */
     void syncSearchKeyword(String url) {
-        if (url == null || !url.contains("/search/")) {
+        if (url == null) {
+            return;
+        }
+        if (!url.contains("/search/")) {
+            // 从搜索页点进视频详情时保留关键词，避免详情页数据归因丢失
+            if (url.contains("/video/")) {
+                return;
+            }
             activeKeyword = null;
             return;
         }
