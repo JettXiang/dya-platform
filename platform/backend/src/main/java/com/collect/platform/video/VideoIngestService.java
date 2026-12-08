@@ -1,6 +1,9 @@
 package com.collect.platform.video;
 
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -16,6 +19,8 @@ import java.util.Map;
  */
 @Service
 public class VideoIngestService {
+
+    private static final Logger log = LoggerFactory.getLogger(VideoIngestService.class);
 
     /** 一条作品的采集判定结果。 */
     public record Judgement(boolean hasMix, boolean hasAi, String mixId, String mixName,
@@ -213,8 +218,8 @@ public class VideoIngestService {
         return inserted;
     }
 
-    /** 养号互动结果落库：列名走白名单，避免拼接注入。 */
-    public void markInteraction(String awemeId, String type) {
+    /** 养号互动记录：先写独立表（不依赖视频是否已入库），再同步到 videos。 */
+    public void markInteraction(String awemeId, String type, String terminalCode, String slot) {
         String column = switch (type == null ? "" : type) {
             case "like" -> "liked";
             case "collect" -> "collected";
@@ -224,7 +229,41 @@ public class VideoIngestService {
         if (column == null || awemeId == null || awemeId.isBlank()) {
             return;
         }
+        try {
+            jdbc.update("""
+                    INSERT IGNORE INTO video_interactions (aweme_id, type, terminal_code, slot)
+                    VALUES (?,?,?,?)
+                    """, awemeId, type, terminalCode, slot);
+        } catch (Exception ex) {
+            log.debug("写互动记录失败: {}", ex.getMessage());
+        }
+        // 视频已入库时立即打标；未入库的由定时同步补上
         jdbc.update("UPDATE videos SET " + column + " = 1, interacted_at = NOW(3) WHERE aweme_id = ?", awemeId);
+    }
+
+    /** 今日互动总数，用于每日三连上限。 */
+    public int todayInteractions() {
+        Integer n = jdbc.queryForObject(
+                "SELECT COUNT(*) FROM video_interactions WHERE created_at >= CURDATE()", Integer.class);
+        return n == null ? 0 : n;
+    }
+
+    /** 每小时把互动记录同步回 videos，补齐「互动早于入库」的标记。 */
+    @Scheduled(fixedDelay = 3600_000L, initialDelay = 60_000L)
+    public void syncInteractions() {
+        try {
+            jdbc.update("""
+                    UPDATE videos v
+                    JOIN video_interactions i ON i.aweme_id = v.aweme_id
+                    SET v.liked = GREATEST(v.liked, IF(i.type = 'like', 1, 0)),
+                        v.collected = GREATEST(v.collected, IF(i.type = 'collect', 1, 0)),
+                        v.followed = GREATEST(v.followed, IF(i.type = 'follow', 1, 0)),
+                        v.interacted_at = COALESCE(v.interacted_at, i.created_at)
+                    WHERE i.created_at >= DATE_SUB(NOW(3), INTERVAL 2 DAY)
+                    """);
+        } catch (Exception ex) {
+            log.warn("互动记录同步失败: {}", ex.getMessage());
+        }
     }
 
     /** 达人档案：首见归因只写一次，后续只刷新资料与作品数。 */

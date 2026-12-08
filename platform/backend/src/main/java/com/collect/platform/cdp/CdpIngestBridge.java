@@ -68,12 +68,21 @@ class CdpIngestBridge {
         return lastIngestAt;
     }
 
-    /** 养号三连结果写回 videos，前端数据页可见。 */
-    void markInteraction(String awemeId, String type) {
+    /** 养号三连结果写回：独立互动表 + videos 标记。 */
+    void markInteraction(String awemeId, String type, String slot) {
         try {
-            ingest.markInteraction(awemeId, type);
+            ingest.markInteraction(awemeId, type, terminalCode, slot);
         } catch (Exception ex) {
             /* 互动落库失败不影响采集 */
+        }
+    }
+
+    /** 今日互动次数，driver 用来判断每日上限。 */
+    int todayInteractions() {
+        try {
+            return ingest.todayInteractions();
+        } catch (Exception ex) {
+            return 0;
         }
     }
 

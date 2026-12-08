@@ -497,8 +497,13 @@ public class CdpScrollDriver {
         }
     }
 
-    /** 三连互动：默认关闭，打开后按概率点赞/收藏/关注，同一视频同一动作只做一次。 */
+    /** 三连互动：默认关闭；打开后先检查每日上限，再按概率点赞/收藏/关注。 */
     private void interact(CdpSession session, String awemeId) {
+        int limit = props.getDailyInteractLimit();
+        if (limit > 0 && session.todayInteractions() >= limit) {
+            log.info("[interact] {}:{} 今日三连已达上限 {} 次，跳过", terminalCode, slot, limit);
+            return;
+        }
         if (ThreadLocalRandom.current().nextDouble() < props.getLikeProbability()) {
             clickByDataE2e(session, "video-player-digg", "点赞", "like", awemeId);
         }
@@ -526,7 +531,7 @@ public class CdpScrollDriver {
         String result = session.evaluate(js, 3000);
         if ("ok".equals(result)) {
             interacted.add(key);
-            session.markInteraction(awemeId, type);
+            session.markInteraction(awemeId, type, slot);
             message = "三连 " + label + " 成功：" + awemeId;
             pushState(session);
         }

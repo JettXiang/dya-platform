@@ -128,8 +128,13 @@ public class CdpSession implements AutoCloseable {
     }
 
     /** 养号三连结果写回视频记录。 */
-    public void markInteraction(String awemeId, String type) {
-        ingestBridge.markInteraction(awemeId, type);
+    public void markInteraction(String awemeId, String type, String slot) {
+        ingestBridge.markInteraction(awemeId, type, slot);
+    }
+
+    /** 今日已互动次数，用于每日上限。 */
+    public int todayInteractions() {
+        return ingestBridge.todayInteractions();
     }
 
     /** 采集口径计数，前端重连后回填用。 */
