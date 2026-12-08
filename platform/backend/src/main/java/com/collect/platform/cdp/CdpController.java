@@ -40,14 +40,34 @@ public class CdpController {
     private final CdpClient cdpClient;
     private final CdpTerminalStore terminals;
     private final CdpRediscoverService rediscoverService;
+    private final CdpWebSocketHandler handler;
     private final ObjectMapper mapper;
 
     public CdpController(CdpClient cdpClient, CdpTerminalStore terminals,
-                         CdpRediscoverService rediscoverService, ObjectMapper mapper) {
+                         CdpRediscoverService rediscoverService, CdpWebSocketHandler handler,
+                         ObjectMapper mapper) {
         this.cdpClient = cdpClient;
         this.terminals = terminals;
         this.rediscoverService = rediscoverService;
+        this.handler = handler;
         this.mapper = mapper;
+    }
+
+    /** 开发者调试：在指定终端的槽位页面上执行一段 JS，用来排查抖音 DOM 变化。 */
+    @PostMapping("/eval")
+    public Result<Map<String, Object>> eval(@RequestBody Map<String, Object> body) {
+        String terminalId = text(body.get("terminalId"));
+        String slot = text(body.get("slot"));
+        String expression = text(body.get("expression"));
+        if (terminalId == null || expression == null) {
+            throw new IllegalArgumentException("terminalId 和 expression 必填");
+        }
+        if (!"feed".equals(slot) && !"search".equals(slot)) {
+            throw new IllegalArgumentException("槽位只能是 feed 或 search");
+        }
+        resolve(terminalId);
+        String value = handler.evalInSlot(terminalId, slot, expression, 8000);
+        return Result.ok(Map.of("value", value == null ? "" : value));
     }
 
     @GetMapping("/status")

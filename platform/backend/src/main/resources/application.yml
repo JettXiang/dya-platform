@@ -88,8 +88,8 @@ app:
       min-watch-ms: 8000
       max-watch-ms: 45000
       detail-load-wait-ms: 2500
-      # 三连养号：默认关闭，小号灰度时把 interact-enabled 打开
-      interact-enabled: ${CDP_DRIVER_INTERACT_ENABLED:false}
+      # 三连养号：小号灰度期间打开，主力号建议保持 false
+      interact-enabled: ${CDP_DRIVER_INTERACT_ENABLED:true}
       like-probability: 0.5
       collect-probability: 0.25
       follow-probability: 0.1

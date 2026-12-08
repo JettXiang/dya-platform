@@ -223,6 +223,19 @@ public class CdpWebSocketHandler extends TextWebSocketHandler {
         return driver == null ? null : driver.stop(reason);
     }
 
+    /** 调试用：在指定槽位的页面上执行一小段 JS。 */
+    public String evalInSlot(String terminalId, String slot, String expression, long timeoutMs) {
+        SlotRuntime rt = slots.get(terminalId + ":" + slot);
+        if (rt == null) {
+            return null;
+        }
+        CdpSession cdp = rt.cdp;
+        if (cdp == null || !cdp.isAlive()) {
+            return null;
+        }
+        return cdp.evaluate(expression, timeoutMs);
+    }
+
     /** 告警巡检用：内存快照各槽位驱动状态，不触发建连。 */
     public List<Map<String, Object>> driverSnapshots() {
         List<Map<String, Object>> out = new ArrayList<>();

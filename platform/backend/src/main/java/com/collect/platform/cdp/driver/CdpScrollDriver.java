@@ -57,6 +57,8 @@ public class CdpScrollDriver {
     private volatile int channelIndex;
     private volatile String keyword = "";
     private volatile boolean closed;
+    /** 已互动过的「动作:awemeId」，避免重复点击把点赞取消。 */
+    private final java.util.Set<String> interacted = java.util.concurrent.ConcurrentHashMap.newKeySet();
     /** 调度链是否已经排上，避免 start 与 tick 同时排链。 */
     private final java.util.concurrent.atomic.AtomicBoolean chainRunning = new java.util.concurrent.atomic.AtomicBoolean(false);
 
@@ -403,12 +405,14 @@ public class CdpScrollDriver {
         if (point == null || !point.contains(",")) {
             return;
         }
-        String[] xy = point.split(",");
+        String[] parts = point.split(",");
         double x;
         double y;
+        String clickedAwemeId;
         try {
-            x = Double.parseDouble(xy[0].trim());
-            y = Double.parseDouble(xy[1].trim());
+            x = Double.parseDouble(parts[0].trim());
+            y = Double.parseDouble(parts[1].trim());
+            clickedAwemeId = parts.length > 2 ? parts[2].trim() : "";
         } catch (Exception ex) {
             return;
         }
@@ -426,11 +430,17 @@ public class CdpScrollDriver {
                 (fromY + y) / 2 + ThreadLocalRandom.current().nextInt(60) - 30);
         sleepMs(160);
         session.clickAt(x, y);
-        sleepMs(props.getDetailLoadWaitMs());
-
-        String pageType = session.evaluate(
-                "(()=>{try{return location.href.indexOf('/video/')>-1?'video':'list'}catch(e){return 'list'}})()",
-                3000);
+        sleepMs(1500);
+        // 轮询等待详情页或播放弹层出现，最多 8 秒；URL 不变但 video 元素可见也算进入
+        String pageType = "list";
+        long loadDeadline = System.currentTimeMillis() + 8000;
+        while (System.currentTimeMillis() < loadDeadline && isActive() && !closed) {
+            sleepMs(500);
+            if ("video".equals(session.evaluate(PAGE_TYPE_JS, 2500))) {
+                pageType = "video";
+                break;
+            }
+        }
         if ("video".equals(pageType)) {
             long watchMs = props.getMinWatchMs();
             String durationRaw = session.evaluate(
@@ -448,7 +458,8 @@ public class CdpScrollDriver {
                 watchMs = Math.max(props.getMinWatchMs(), Math.min(props.getMaxWatchMs(), computed));
             }
             if (props.isInteractEnabled()) {
-                interact(session);
+                String awemeId = clickedAwemeId.isEmpty() ? awemeIdFromUrl(session.getCurrentUrl()) : clickedAwemeId;
+                interact(session, awemeId);
             }
             // 分段观看：期间每秒检查状态，每 5 秒推一次进度
             long until = System.currentTimeMillis() + watchMs;
@@ -465,9 +476,11 @@ public class CdpScrollDriver {
                             260 + ThreadLocalRandom.current().nextDouble() * 280);
                 }
             }
-            // 返回列表页；返回失败就重新导航到当前搜索词
-            session.evaluate("history.back(); 'ok'", 3000);
-            sleepMs(1500);
+            // 返回列表页：先按 Esc 关弹层，再按需要后退
+            session.pressEscape();
+            sleepMs(800);
+            session.evaluate("(()=>{try{if(location.href.indexOf('/search/')<0&&history.length>1){history.back()}}catch(e){};'ok'})()", 3000);
+            sleepMs(1200);
             String url = session.getCurrentUrl();
             if (url == null || !url.contains("/search/")) {
                 if (keyword != null && !keyword.isEmpty()) {
@@ -484,37 +497,71 @@ public class CdpScrollDriver {
         }
     }
 
-    /** 三连互动：默认关闭，打开后按概率点赞/收藏/关注，已操作过或找不到按钮就跳过。 */
-    private void interact(CdpSession session) {
+    /** 三连互动：默认关闭，打开后按概率点赞/收藏/关注，同一视频同一动作只做一次。 */
+    private void interact(CdpSession session, String awemeId) {
         if (ThreadLocalRandom.current().nextDouble() < props.getLikeProbability()) {
-            clickByLabel(session, "点赞");
+            clickByDataE2e(session, "video-player-digg", "点赞", "like", awemeId);
         }
         sleepMs(1200 + ThreadLocalRandom.current().nextInt(1800));
         if (ThreadLocalRandom.current().nextDouble() < props.getCollectProbability()) {
-            clickByLabel(session, "收藏");
+            clickByDataE2e(session, "video-player-collect", "收藏", "collect", awemeId);
         }
         sleepMs(1200 + ThreadLocalRandom.current().nextInt(1800));
         if (ThreadLocalRandom.current().nextDouble() < props.getFollowProbability()) {
-            clickByLabel(session, "关注");
+            clickByDataE2e(session, "feed-follow-icon", "关注", "follow", awemeId);
         }
     }
 
-    /** 按 aria-label / data-e2e 找按钮点击；带「已/取消」前缀说明操作过，跳过避免反复切换。 */
-    private void clickByLabel(CdpSession session, String label) {
-        String js = "(()=>{try{"
-                + "var els=[].slice.call(document.querySelectorAll('[aria-label],[data-e2e]'));"
-                + "var vis=function(el){return el.offsetParent!==null};"
-                + "var get=function(el){return (el.getAttribute('aria-label')||'')+' '+(el.getAttribute('data-e2e')||'')};"
-                + "for(var i=0;i<els.length;i++){var a=get(els[i]);"
-                + "if((a.indexOf('取消" + label + "')>-1||a.indexOf('已" + label + "')>-1)&&vis(els[i]))return 'already'}"
-                + "for(var j=0;j<els.length;j++){var b=get(els[j]);"
-                + "if(b.indexOf('" + label + "')>-1&&vis(els[j])){els[j].click();return 'ok'}}"
-                + "return 'notfound'}catch(e){return 'error'}})()";
+    /** 按 data-e2e 选择器点击（抖音详情弹层实际结构），成功后写回互动标记。 */
+    private void clickByDataE2e(CdpSession session, String dataE2e, String label,
+                                String type, String awemeId) {
+        String key = type + ":" + awemeId;
+        if (awemeId == null || awemeId.isEmpty() || interacted.contains(key)) {
+            log.info("[interact] {}:{} {} -> skip{}", terminalCode, slot, label,
+                    awemeId == null || awemeId.isEmpty() ? "(no-aweme)" : "(done)");
+            return;
+        }
+        String js = "(()=>{try{var d=document.querySelector('[data-e2e=\"" + dataE2e + "\"]');"
+                + "if(!d)return 'notfound';d.click();return 'ok'}catch(e){return 'error'}})()";
         String result = session.evaluate(js, 3000);
-        log.info("{}:{} 三连 {} -> {}", terminalCode, slot, label, result);
+        if ("ok".equals(result)) {
+            interacted.add(key);
+            session.markInteraction(awemeId, type);
+            message = "三连 " + label + " 成功：" + awemeId;
+            pushState(session);
+        }
+        log.info("[interact] {}:{} {} -> {} (aweme={})", terminalCode, slot, label, result, awemeId);
     }
 
-    /** 列表页随机挑一个完整可见的视频卡片，返回中心坐标 "x,y"；找不到返回空串。 */
+    /** 从详情页 URL 里取 aweme_id：/video/7xxxxxxxxxx。 */
+    private static String awemeIdFromUrl(String url) {
+        if (url == null) {
+            return null;
+        }
+        int idx = url.indexOf("/video/");
+        if (idx < 0) {
+            return null;
+        }
+        String rest = url.substring(idx + 7);
+        int end = 0;
+        while (end < rest.length() && Character.isDigit(rest.charAt(end))) {
+            end++;
+        }
+        return end == 0 ? null : rest.substring(0, end);
+    }
+
+    /** 详情页识别：URL 命中 /video/、/note/、弹层 modal_id，或可见且已加载的 video 元素。 */
+    private static final String PAGE_TYPE_JS = """
+            (()=>{try{
+              var href=location.href||'';
+              if(href.indexOf('/video/')>-1||href.indexOf('/note/')>-1||href.indexOf('modal_id=')>-1)return 'video';
+              var v=document.querySelector('video');
+              if(v&&v.offsetParent!==null&&v.readyState>=2)return 'video';
+              return 'list'
+            }catch(e){return 'list'}})()
+            """;
+
+    /** 列表页随机挑一个完整可见的视频卡片，返回 "x,y,awemeId"；找不到返回空串。 */
     private static final String PICK_CARD_JS = """
             (()=>{try{
               var vh=window.innerHeight,vw=window.innerWidth;
@@ -523,12 +570,18 @@ public class CdpScrollDriver {
               for(var i=0;i<els.length;i++){
                 var r=els[i].getBoundingClientRect();
                 if(r.width>180&&r.height>120&&r.top>90&&r.bottom<vh-20&&r.left>=0&&r.right<=vw){
-                  cards.push(r)
+                  cards.push({el:els[i],r:r})
                 }
               }
               if(!cards.length)return '';
               var pick=cards[Math.floor(Math.random()*cards.length)];
-              return Math.round(pick.left+pick.width/2)+','+Math.round(pick.top+pick.height/2)
+              var href=pick.el.getAttribute('href')||'';
+              if(!href&&pick.el.querySelector){
+                var a=pick.el.querySelector('a[href*="/video/"]');
+                href=a?a.getAttribute('href'):''
+              }
+              var m=(href||'').match(/\\/video\\/(\\d+)/);
+              return Math.round(pick.r.left+pick.r.width/2)+','+Math.round(pick.r.top+pick.r.height/2)+','+(m?m[1]:'')
             }catch(e){return ''}})()
             """;
 

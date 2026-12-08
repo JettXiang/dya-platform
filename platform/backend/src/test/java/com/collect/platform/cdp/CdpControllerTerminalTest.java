@@ -52,7 +52,7 @@ class CdpControllerTerminalTest {
 
     @BeforeEach
     void setUp() {
-        controller = new CdpController(cdpClient, terminals, rediscoverService, new ObjectMapper());
+        controller = new CdpController(cdpClient, terminals, rediscoverService, null, new ObjectMapper());
     }
 
     @AfterEach

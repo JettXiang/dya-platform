@@ -127,6 +127,11 @@ public class CdpSession implements AutoCloseable {
         return ingestBridge.lastIngestAt();
     }
 
+    /** 养号三连结果写回视频记录。 */
+    public void markInteraction(String awemeId, String type) {
+        ingestBridge.markInteraction(awemeId, type);
+    }
+
     /** 采集口径计数，前端重连后回填用。 */
     public Map<String, Object> stats() {
         return ingestBridge.stats();
@@ -187,6 +192,21 @@ public class CdpSession implements AutoCloseable {
         send("Input.dispatchMouseEvent", Map.of(
                 "type", "mouseReleased", "x", x, "y", y,
                 "button", "left", "buttons", 0, "clickCount", 1));
+    }
+
+    /** 按一次 Esc：详情弹层播放时用它关闭，回到列表。 */
+    public void pressEscape() {
+        Map<String, Object> base = new LinkedHashMap<>();
+        base.put("key", "Escape");
+        base.put("code", "Escape");
+        base.put("windowsVirtualKeyCode", 27);
+        base.put("nativeVirtualKeyCode", 27);
+        Map<String, Object> down = new LinkedHashMap<>(base);
+        down.put("type", "keyDown");
+        send("Input.dispatchKeyEvent", down);
+        Map<String, Object> up = new LinkedHashMap<>(base);
+        up.put("type", "keyUp");
+        send("Input.dispatchKeyEvent", up);
     }
 
     public void navigateTo(String url) {

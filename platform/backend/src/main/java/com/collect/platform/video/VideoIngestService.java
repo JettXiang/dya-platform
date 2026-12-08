@@ -213,6 +213,20 @@ public class VideoIngestService {
         return inserted;
     }
 
+    /** 养号互动结果落库：列名走白名单，避免拼接注入。 */
+    public void markInteraction(String awemeId, String type) {
+        String column = switch (type == null ? "" : type) {
+            case "like" -> "liked";
+            case "collect" -> "collected";
+            case "follow" -> "followed";
+            default -> null;
+        };
+        if (column == null || awemeId == null || awemeId.isBlank()) {
+            return;
+        }
+        jdbc.update("UPDATE videos SET " + column + " = 1, interacted_at = NOW(3) WHERE aweme_id = ?", awemeId);
+    }
+
     /** 达人档案：首见归因只写一次，后续只刷新资料与作品数。 */
     private void upsertAuthor(Map<String, Object> author, String secUid, String collector, String terminalCode) {
         if (author == null || secUid == null) {

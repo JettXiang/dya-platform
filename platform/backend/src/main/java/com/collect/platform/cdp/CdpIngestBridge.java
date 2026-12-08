@@ -68,6 +68,15 @@ class CdpIngestBridge {
         return lastIngestAt;
     }
 
+    /** 养号三连结果写回 videos，前端数据页可见。 */
+    void markInteraction(String awemeId, String type) {
+        try {
+            ingest.markInteraction(awemeId, type);
+        } catch (Exception ex) {
+            /* 互动落库失败不影响采集 */
+        }
+    }
+
     Map<String, Object> stats() {
         Map<String, Object> out = new LinkedHashMap<>();
         out.put("ingested", ingestedTotal);
