@@ -56,6 +56,7 @@ public class CollectScheduleRunner {
             boolean inWindow = CollectScheduleService.inWindow(rule, now.getDayOfWeek(), now.toLocalTime());
             String state = currentState(terminal, slot);
             boolean active = "RUNNING".equals(state)
+                    || "WATCHING".equals(state)
                     || "PAUSED_BLOCKED".equals(state)
                     || "PAUSED_OFFLINE".equals(state);
             if (inWindow && !active) {
