@@ -32,9 +32,10 @@ public class CdpDriverController {
                                              @RequestBody(required = false) Map<String, Object> body) {
         Map<String, Object> terminal = resolve(terminalId);
         String keyword = body == null ? null : text(body.get("keyword"));
+        String mode = body == null ? null : text(body.get("mode"));
         try {
             CdpScrollDriver driver = handler.driverFor(terminalId, normalizeSlot(slot), collectorOf(terminal));
-            return Result.ok(driver.start(keyword));
+            return Result.ok(driver.start(keyword, mode));
         } catch (IllegalStateException ex) {
             return Result.fail(ex.getMessage());
         }

@@ -29,7 +29,7 @@ import java.util.function.Supplier;
  */
 public class CdpScrollDriver {
 
-    public enum State { IDLE, RUNNING, WATCHING, PAUSED_BLOCKED, PAUSED_OFFLINE, STOPPED }
+    public enum State { IDLE, RUNNING, WATCHING, RESTING, PAUSED_BLOCKED, PAUSED_OFFLINE, STOPPED }
 
     private static final Logger log = LoggerFactory.getLogger(CdpScrollDriver.class);
 
@@ -56,6 +56,12 @@ public class CdpScrollDriver {
     private volatile int delayMs;
     private volatile int channelIndex;
     private volatile String keyword = "";
+    /** 搜索模式：auto 词库自动轮换（换词前休息），manual 只由人输入关键词。 */
+    private volatile String searchMode = "auto";
+    /** 换词休息结束时间点（毫秒时间戳），仅 RESTING 状态有效。 */
+    private volatile long restUntil;
+    /** 休息结束后要换的词，休息期间预先选好。 */
+    private volatile String pendingKeyword = "";
     private volatile boolean closed;
     /** 已互动过的「动作:awemeId」，避免重复点击把点赞取消。 */
     private final java.util.Set<String> interacted = java.util.concurrent.ConcurrentHashMap.newKeySet();
@@ -90,8 +96,12 @@ public class CdpScrollDriver {
 
     public boolean isActive() {
         State s = state;
-        return s == State.RUNNING || s == State.WATCHING
+        return s == State.RUNNING || s == State.WATCHING || s == State.RESTING
                 || s == State.PAUSED_BLOCKED || s == State.PAUSED_OFFLINE;
+    }
+
+    private boolean isManualMode() {
+        return "manual".equals(searchMode);
     }
 
     public boolean isClosed() {
@@ -102,6 +112,11 @@ public class CdpScrollDriver {
 
     /** 启动或换词重启。feed 忽略 word；search 没有词时自动从词库取一个。 */
     public synchronized Map<String, Object> start(String word) {
+        return start(word, "auto");
+    }
+
+    /** mode=auto 词库自动轮换；mode=manual 只按传入的关键词跑，不自动换词。 */
+    public synchronized Map<String, Object> start(String word, String mode) {
         if (closed) {
             throw new IllegalStateException("驱动已关闭");
         }
@@ -112,6 +127,9 @@ public class CdpScrollDriver {
         if (session == null || !session.isAlive()) {
             throw new IllegalStateException("采集通道不可用：请确认采集终端在线、抖音页已打开");
         }
+        searchMode = "manual".equalsIgnoreCase(mode) ? "manual" : "auto";
+        restUntil = 0;
+        pendingKeyword = "";
         session.setListening(true);
         prepare(session, word);
         state = State.RUNNING;
@@ -134,6 +152,8 @@ public class CdpScrollDriver {
     public synchronized Map<String, Object> stop(String reason) {
         boolean wasActive = isActive();
         state = State.STOPPED;
+        restUntil = 0;
+        pendingKeyword = "";
         message = reason == null || reason.isBlank() ? "已停止" : reason;
         lastKeywordAt = System.currentTimeMillis();
         screens = 0;
@@ -155,6 +175,11 @@ public class CdpScrollDriver {
         state = State.IDLE;
     }
 
+    /** 定时采集窗口结束：手动模式复位成自动，第二天到点仍能自动开跑。 */
+    public synchronized void resetManualMode() {
+        searchMode = "auto";
+    }
+
     public Map<String, Object> status() {
         Map<String, Object> out = new LinkedHashMap<>();
         out.put("terminalId", terminalCode);
@@ -168,8 +193,16 @@ public class CdpScrollDriver {
         out.put("pausedAt", pausedAt);
         out.put("offlineFails", offlineFails);
         out.put("watchEnabled", props.isWatchEnabled());
+        out.put("interactEnabled", props.isInteractEnabled());
+        out.put("interactAiOnly", props.isInteractAiOnly());
+        out.put("mode", searchMode);
+        long restRemain = 0;
+        if (state == State.RESTING) {
+            restRemain = Math.max(0, restUntil - System.currentTimeMillis());
+        }
+        out.put("restRemainMs", restRemain);
         long remain = 0;
-        if ("search".equals(slot) && isActive() && props.getSearchMaxDurationMs() > 0) {
+        if ("search".equals(slot) && !isManualMode() && isActive() && props.getSearchMaxDurationMs() > 0) {
             remain = Math.max(0, props.getSearchMaxDurationMs() - (System.currentTimeMillis() - startedAt));
         }
         out.put("remainMs", remain);
@@ -189,6 +222,7 @@ public class CdpScrollDriver {
         return switch (state) {
             case PAUSED_BLOCKED -> Math.max(1000, props.getBlockedProbeMs());
             case PAUSED_OFFLINE -> offlineDelay();
+            case RESTING -> 5000;
             case STOPPED, IDLE -> 5000;
             default -> Math.max(300, delayMs);
         };
@@ -251,25 +285,37 @@ public class CdpScrollDriver {
             if (state != State.PAUSED_BLOCKED) {
                 state = State.PAUSED_BLOCKED;
                 pausedAt = System.currentTimeMillis();
-                message = "页面出现人机验证，已暂停下滑；人工过完会自动继续";
+                message = "页面出现验证码或访问频率限制，已暂停下滑；恢复后自动继续";
                 pushState(session);
-                log.info("{}:{} 命中验证码，暂停", terminalCode, slot);
+                log.info("{}:{} 命中验证码/频率限制，暂停", terminalCode, slot);
             }
             if (!urlBlocked && !pageLooksBlocked(session)) {
                 state = State.RUNNING;
-                message = "验证已通过，自动继续下滑";
+                message = "限制已解除，自动继续下滑";
                 pausedAt = 0;
                 lastProgressAt = System.currentTimeMillis();
                 delayMs = (int) baseDelay();
                 pushState(session);
-                log.info("{}:{} 验证已通过，恢复", terminalCode, slot);
+                log.info("{}:{} 验证/限制已解除，恢复", terminalCode, slot);
                 return jitteredDelay();
             }
             return Math.max(1000, props.getBlockedProbeMs());
         }
 
-        // 搜索单次上限
-        if ("search".equals(slot) && props.getSearchMaxDurationMs() > 0
+        // 换词休息：下滑到底后先歇 3~5 分钟再搜下一个词，期间不滚动不互动
+        if (state == State.RESTING) {
+            long left = restUntil - System.currentTimeMillis();
+            if (left > 0) {
+                message = "下滑到底，休息 " + Math.round(left / 1000.0) + " 秒后换词";
+                pushState(session);
+                return Math.max(1000, Math.min(5000, left));
+            }
+            resumeAfterRest(session);
+            return jitteredDelay();
+        }
+
+        // 搜索单次上限（手动模式不限时，滑到底自己会停）
+        if (!isManualMode() && "search".equals(slot) && props.getSearchMaxDurationMs() > 0
                 && System.currentTimeMillis() - startedAt >= props.getSearchMaxDurationMs()) {
             stop("搜索采集已到 " + props.getSearchMaxDurationMs() / 60000 + " 分钟上限，自动停止");
             return 5000;
@@ -327,6 +373,9 @@ public class CdpScrollDriver {
         }
         String target = word == null ? "" : word.trim();
         if (target.isEmpty()) {
+            if (isManualMode()) {
+                throw new IllegalStateException("手动模式请先输入搜索词");
+            }
             target = keywords.pickForDriver(keyword);
         }
         if (target == null || target.isEmpty()) {
@@ -358,9 +407,34 @@ public class CdpScrollDriver {
         goodTicks = 0;
     }
 
+    /** 自动模式换词：先休息 3~5 分钟再搜下一个词，降低搜索风控；手动模式不换词，到底就停下等人输入。 */
     private void rotate(boolean force) {
+        if (isManualMode()) {
+            if (force) {
+                CdpSession cur = sessionSupplier.get();
+                if (cur != null && cur.isAlive() && pageLooksBlocked(cur)) {
+                    stop("手动搜索被限流（搜索过于频繁），请过一会儿再试");
+                } else {
+                    stop("手动模式已下滑到底，等待输入新搜索词");
+                }
+            }
+            return;
+        }
         long now = System.currentTimeMillis();
         if (!force && now - lastSwitchAt < props.getSwitchCooldownMs()) {
+            return;
+        }
+        CdpSession session = sessionSupplier.get();
+        if (session == null || !session.isAlive()) {
+            return;
+        }
+        // 下滑到底时先确认是不是被限流：搜索过于频繁就别再换词，越搜越黑
+        if (force && pageLooksBlocked(session)) {
+            state = State.PAUSED_BLOCKED;
+            pausedAt = System.currentTimeMillis();
+            message = "搜索被限流（过于频繁），已停止下滑，限制解除后自动继续";
+            pushState(session);
+            log.info("{}:{} 下滑到底发现搜索被限流，暂停", terminalCode, slot);
             return;
         }
         String next = keywords.pickForDriver(keyword);
@@ -370,15 +444,45 @@ public class CdpScrollDriver {
         }
         lastSwitchAt = now;
         lastKeywordAt = now;
-        keyword = next;
-        CdpSession session = sessionSupplier.get();
-        if (session == null || !session.isAlive()) {
+        beginRest(session, next, force ? "下滑到底" : "已滚 " + screens + " 屏");
+    }
+
+    /** 进入换词休息：预选下一个词，到点自动搜索。 */
+    private void beginRest(CdpSession session, String next, String reason) {
+        long min = Math.max(1000, props.getSearchSwitchRestMinMs());
+        long max = Math.max(min, props.getSearchSwitchRestMaxMs());
+        long rest = min + ThreadLocalRandom.current().nextLong(max - min + 1);
+        pendingKeyword = next;
+        restUntil = System.currentTimeMillis() + rest;
+        state = State.RESTING;
+        message = reason + "，休息 " + Math.round(rest / 1000.0) + " 秒后换词";
+        pushState(session);
+        log.info("{}:{} {}，休息 {} 秒后换词：{}", terminalCode, slot, reason, Math.round(rest / 1000.0), next);
+    }
+
+    /** 休息结束：换到预选词，重置单次时长，继续下滑。 */
+    private void resumeAfterRest(CdpSession session) {
+        String next = pendingKeyword == null ? "" : pendingKeyword;
+        pendingKeyword = "";
+        restUntil = 0;
+        if (next.isEmpty()) {
+            next = keywords.pickForDriver(keyword);
+        }
+        if (next == null || next.isEmpty()) {
+            state = State.STOPPED;
+            message = "词库暂无可用词，已停止";
+            pushState(session);
             return;
         }
+        keyword = next;
+        lastSwitchAt = System.currentTimeMillis();
+        lastKeywordAt = System.currentTimeMillis();
         search(session, next);
-        message = (force ? "连续无新内容，强制换词：" : "已滚 " + screens + " 屏，换词：") + next;
+        startedAt = System.currentTimeMillis();
+        state = State.RUNNING;
+        message = "休息结束，开始搜索：" + next;
         pushState(session);
-        log.info("{}:{} {}", terminalCode, slot, message);
+        log.info("{}:{} 休息结束，换词：{}", terminalCode, slot, next);
     }
 
     private void switchChannel(CdpSession session) {
@@ -457,10 +561,6 @@ public class CdpScrollDriver {
                 long computed = Math.round(duration * props.getWatchRatio() * 1000);
                 watchMs = Math.max(props.getMinWatchMs(), Math.min(props.getMaxWatchMs(), computed));
             }
-            if (props.isInteractEnabled()) {
-                String awemeId = clickedAwemeId.isEmpty() ? awemeIdFromUrl(session.getCurrentUrl()) : clickedAwemeId;
-                interact(session, awemeId);
-            }
             // 分段观看：期间每秒检查状态，每 5 秒推一次进度
             long until = System.currentTimeMillis() + watchMs;
             long nextPush = System.currentTimeMillis();
@@ -474,6 +574,24 @@ public class CdpScrollDriver {
                     // 观看期间轻微动一下鼠标，避免完全静止
                     session.moveTo(360 + ThreadLocalRandom.current().nextDouble() * 480,
                             260 + ThreadLocalRandom.current().nextDouble() * 280);
+                }
+            }
+            // 看完再互动，顺序更像真人：识别为 AI 漫剧才三连，其余直接划走
+            if (props.isInteractEnabled()) {
+                String awemeId = clickedAwemeId.isEmpty() ? awemeIdFromUrl(session.getCurrentUrl()) : clickedAwemeId;
+                boolean allowInteract = true;
+                if (props.isInteractAiOnly()) {
+                    String kind = session.evaluate(AI_KIND_JS, 4000);
+                    allowInteract = "ai_comic".equals(kind);
+                    message = allowInteract
+                            ? "识别为 AI 漫剧，执行三连：" + awemeId
+                            : "非 AI 漫剧内容，跳过三连：" + awemeId;
+                    pushState(session);
+                    log.info("[interact] {}:{} AI 判定 {} -> {}", terminalCode, slot, kind,
+                            allowInteract ? "三连" : "跳过");
+                }
+                if (allowInteract) {
+                    interact(session, awemeId);
                 }
             }
             // 返回列表页：先按 Esc 关弹层，再按需要后退
@@ -513,8 +631,26 @@ public class CdpScrollDriver {
         }
         sleepMs(1200 + ThreadLocalRandom.current().nextInt(1800));
         if (ThreadLocalRandom.current().nextDouble() < props.getFollowProbability()) {
-            clickByDataE2e(session, "feed-follow-icon", "关注", "follow", awemeId);
+            clickFollow(session, awemeId);
         }
+    }
+
+    /** 关注按钮在详情页是作者区的 button（文字「关注」/「已关注」），没有 data-e2e，按文字点。 */
+    private void clickFollow(CdpSession session, String awemeId) {
+        String key = "follow:" + awemeId;
+        if (awemeId == null || awemeId.isEmpty() || interacted.contains(key)) {
+            log.info("[interact] {}:{} 关注 -> skip{}", terminalCode, slot,
+                    awemeId == null || awemeId.isEmpty() ? "(no-aweme)" : "(done)");
+            return;
+        }
+        String result = session.evaluate(FOLLOW_JS, 3000);
+        if ("ok".equals(result)) {
+            interacted.add(key);
+            session.markInteraction(awemeId, "follow", slot);
+            message = "三连 关注 成功：" + awemeId;
+            pushState(session);
+        }
+        log.info("[interact] {}:{} 关注 -> {} (aweme={})", terminalCode, slot, result, awemeId);
     }
 
     /** 按 data-e2e 选择器点击（抖音详情弹层实际结构），成功后写回互动标记。 */
@@ -555,15 +691,55 @@ public class CdpScrollDriver {
         return end == 0 ? null : rest.substring(0, end);
     }
 
-    /** 详情页识别：URL 命中 /video/、/note/、弹层 modal_id，或可见且已加载的 video 元素。 */
+    /** 详情页识别：URL 命中 /video/、/note/、弹层 modal_id，详情弹层出现，或可见且已加载的 video 元素。 */
     private static final String PAGE_TYPE_JS = """
             (()=>{try{
               var href=location.href||'';
               if(href.indexOf('/video/')>-1||href.indexOf('/note/')>-1||href.indexOf('modal_id=')>-1)return 'video';
+              if(document.querySelector('[data-e2e="video-detail"]'))return 'video';
               var v=document.querySelector('video');
               if(v&&v.offsetParent!==null&&v.readyState>=2)return 'video';
               return 'list'
             }catch(e){return 'list'}})()
+            """;
+
+    /**
+     * 详情页内容判定：只在详情弹层的「作品信息区」读文字（标题/话题/发布时间），
+     * 不读评论区，避免评论里出现 AI、动画等词造成误判。
+     * 命中 AI 词 + 漫剧类词 = ai_comic；只有 AI 词 = ai_only；其余 = other（不互动）。
+     */
+    private static final String AI_KIND_JS = """
+            (()=>{try{
+              var detail=document.querySelector('[data-e2e="video-detail"]')
+                ||document.querySelector('[data-e2e="feed-active-video"]');
+              if(!detail)return 'other';
+              var info=detail.querySelector('[data-e2e="detail-video-info"]')||detail;
+              var t=((info.innerText)||'').slice(0,600);
+              if(t.length<10)return 'other';
+              var ai=/(\\bAI\\b|人工智能|AIGC|AI生成|AI绘画|ai漫剧)/i.test(t);
+              var comic=/(漫剧|短剧|动画|动漫|二次元)/.test(t);
+              return ai&&comic?'ai_comic':(ai?'ai_only':'other')
+            }catch(e){return 'other'})()
+            """;
+
+    /**
+     * 关注按钮：详情页里没有 data-e2e，只有作者区的 <button> 文字为「关注」。
+     * 左侧导航的「关注」是 div，按 button 找就不会点错；已关注直接算完成。
+     */
+    private static final String FOLLOW_JS = """
+            (()=>{try{
+              var bs=document.querySelectorAll('button');
+              for(var i=0;i<bs.length;i++){
+                var t=(bs[i].innerText||'').trim();
+                if(t.indexOf('已关注')>=0)return 'done';
+                if(t==='关注'){
+                  var r=bs[i].getBoundingClientRect();
+                  if(r.width<=0)continue;
+                  bs[i].click();return 'ok'
+                }
+              }
+              return 'notfound'
+            }catch(e){return 'error'}})()
             """;
 
     /** 列表页随机挑一个完整可见的视频卡片，返回 "x,y,awemeId"；找不到返回空串。 */
@@ -589,6 +765,7 @@ public class CdpScrollDriver {
               return Math.round(pick.r.left+pick.r.width/2)+','+Math.round(pick.r.top+pick.r.height/2)+','+(m?m[1]:'')
             }catch(e){return ''}})()
             """;
+
 
     /* ================= 节奏随机化 ================= */
 
@@ -676,9 +853,9 @@ public class CdpScrollDriver {
 
     /* ================= 自动续跑 ================= */
 
-    /** 搜索停止后 3 分钟没有任何搜索操作，自动取词继续；精选不自动起。 */
+    /** 搜索停止后 3 分钟没有任何搜索操作，自动取词继续；精选不自动起。手动模式不自动续跑。 */
     private long autoResumeIfIdle() {
-        if (!"search".equals(slot) || props.getAutoSearchIdleMs() <= 0) {
+        if (!"search".equals(slot) || props.getAutoSearchIdleMs() <= 0 || isManualMode()) {
             return 30000;
         }
         if (System.currentTimeMillis() - lastKeywordAt < props.getAutoSearchIdleMs()) {
@@ -726,11 +903,11 @@ public class CdpScrollDriver {
                 java.util.regex.Pattern.CASE_INSENSITIVE).matcher(url).find();
     }
 
-    /** 验证码有时是弹层、URL 不变，读一眼页面文字确认是否还在验证态；异常按仍在验证处理。 */
+    /** 验证码/频率限制有时是弹层、URL 不变，读一眼页面文字确认是否还在限制态；异常按仍在限制处理。 */
     private boolean pageLooksBlocked(CdpSession session) {
         String result = session.evaluate(
                 "(()=>{try{var t=(document.body?document.body.innerText:'').slice(0,3000);"
-                        + "return /验证|滑块|captcha/i.test(t)?'blocked':'ok'}catch(e){return 'blocked'}})()",
+                        + "return /验证码|滑块|captcha|过于频繁|操作太频繁|请求太频繁/i.test(t)?'blocked':'ok'}catch(e){return 'blocked'}})()",
                 4000);
         return !"ok".equals(result);
     }

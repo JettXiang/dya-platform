@@ -330,10 +330,10 @@ export const api = {
   cdpDriverStatus(terminalId, slot) {
     return request('/api/v1/cdp/driver/' + encodeURIComponent(terminalId) + '/' + encodeURIComponent(slot))
   },
-  cdpDriverStart(terminalId, slot, keyword) {
+  cdpDriverStart(terminalId, slot, keyword, mode) {
     return request('/api/v1/cdp/driver/' + encodeURIComponent(terminalId) + '/' + encodeURIComponent(slot) + '/start', {
       method: 'POST',
-      body: JSON.stringify({ keyword: keyword || '' })
+      body: JSON.stringify({ keyword: keyword || '', mode: mode || 'auto' })
     })
   },
   cdpDriverStop(terminalId, slot, reason) {

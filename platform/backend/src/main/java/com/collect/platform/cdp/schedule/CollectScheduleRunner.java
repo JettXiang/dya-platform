@@ -32,6 +32,8 @@ public class CollectScheduleRunner {
     private final CdpTerminalStore terminals;
 
     private final Map<String, Long> lastFailAt = new ConcurrentHashMap<>();
+    /** 上一轮是否处于采集窗口内：只在「窗口刚结束」那一次复位手动模式，窗口外的手动使用不打扰。 */
+    private final java.util.Set<String> windowOpen = ConcurrentHashMap.newKeySet();
 
     public CollectScheduleRunner(CollectScheduleRepository repo,
                                  CdpWebSocketHandler handler, CdpTerminalStore terminals) {
@@ -53,24 +55,44 @@ public class CollectScheduleRunner {
         for (Map<String, Object> rule : rules) {
             String terminal = String.valueOf(rule.get("terminal_code"));
             String slot = String.valueOf(rule.get("slot"));
+            String key = terminal + ":" + slot;
             boolean inWindow = CollectScheduleService.inWindow(rule, now.getDayOfWeek(), now.toLocalTime());
-            String state = currentState(terminal, slot);
+            Map<String, Object> status = handler.driverStatus(terminal, slot);
+            String state = status == null ? "IDLE" : String.valueOf(status.get("state"));
+            boolean manual = status != null && "manual".equals(String.valueOf(status.get("mode")));
             boolean active = "RUNNING".equals(state)
                     || "WATCHING".equals(state)
+                    || "RESTING".equals(state)
                     || "PAUSED_BLOCKED".equals(state)
                     || "PAUSED_OFFLINE".equals(state);
+            boolean wasOpen = windowOpen.contains(key);
+            if (inWindow) {
+                windowOpen.add(key);
+            } else {
+                windowOpen.remove(key);
+            }
             if (inWindow && !active) {
-                start(terminal, slot, rule);
+                // 手动模式下是人自己控制节奏，定时任务不抢
+                if (!manual) {
+                    start(terminal, slot, rule);
+                }
             } else if (!inWindow && active) {
                 handler.stopDriver(terminal, slot, "定时采集窗口结束，自动停止");
                 log.info("定时采集停止 {}:{}", terminal, slot);
             }
+            // 只在窗口刚结束那一次把手动模式复位，窗口外临时手动使用不受影响
+            if (wasOpen && !inWindow && status != null) {
+                resetMode(terminal, slot);
+            }
         }
     }
 
-    private String currentState(String terminal, String slot) {
-        Map<String, Object> status = handler.driverStatus(terminal, slot);
-        return status == null ? "IDLE" : String.valueOf(status.get("state"));
+    private void resetMode(String terminal, String slot) {
+        Map<String, Object> t = terminals.byCode(terminal);
+        if (t == null) {
+            return;
+        }
+        handler.driverFor(terminal, slot, String.valueOf(t.getOrDefault("owner_code", ""))).resetManualMode();
     }
 
     private void start(String terminal, String slot, Map<String, Object> rule) {
@@ -88,7 +110,7 @@ public class CollectScheduleRunner {
             String collector = String.valueOf(t.getOrDefault("owner_code", ""));
             String keyword = rule.get("keyword") == null ? null : String.valueOf(rule.get("keyword"));
             CdpScrollDriver driver = handler.driverFor(terminal, slot, collector);
-            driver.start(keyword);
+            driver.start(keyword, "auto");
             lastFailAt.remove(key);
             log.info("定时采集启动 {}:{}", terminal, slot);
         } catch (Exception ex) {

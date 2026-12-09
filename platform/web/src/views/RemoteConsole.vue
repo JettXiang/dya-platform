@@ -541,8 +541,14 @@ function applySearchFilters() {
 /* ============ 后端下滑驱动 ============ */
 /* 状态：IDLE 未启动 / RUNNING 下滑中 / PAUSED_BLOCKED 等人工过验证 /
  * PAUSED_OFFLINE 自动重连中 / STOPPED 已停止（搜索 3 分钟后会自动续跑） */
-const driverState = ref({ state: 'IDLE', message: '未启动', screens: 0, keyword: '', delayMs: 0, remainMs: 0 })
-const driverRunning = computed(() => ['RUNNING', 'WATCHING', 'PAUSED_BLOCKED', 'PAUSED_OFFLINE'].includes(driverState.value.state))
+const driverState = ref({ state: 'IDLE', message: '未启动', screens: 0, keyword: '', delayMs: 0, remainMs: 0, restRemainMs: 0 })
+const driverRunning = computed(() => ['RUNNING', 'WATCHING', 'RESTING', 'PAUSED_BLOCKED', 'PAUSED_OFFLINE'].includes(driverState.value.state))
+/* 搜索模式：auto 词库自动轮换（换词前休息 3-5 分钟）；manual 自己输词，不自动换词 */
+const searchMode = ref(localStorage.getItem('dya_search_mode') || 'auto')
+
+function onSearchModeChange() {
+  localStorage.setItem('dya_search_mode', searchMode.value)
+}
 /* 每秒用 nowTick 触发重算，让倒计时本地递减，而不是等 3 秒一次的轮询 */
 const nowTick = ref(Date.now())
 let remainBaseAt = 0
@@ -555,10 +561,20 @@ const driverRemain = computed(() => {
   const s = String(Math.floor((left % 60000) / 1000)).padStart(2, '0')
   return m + ':' + s
 })
+let restBaseAt = 0
+const driverRestRemain = computed(() => {
+  nowTick.value
+  const base = Number(driverState.value.restRemainMs || 0)
+  if (!base) return ''
+  const left = Math.max(0, base - (Date.now() - restBaseAt))
+  const m = String(Math.floor(left / 60000)).padStart(2, '0')
+  const s = String(Math.floor((left % 60000) / 1000)).padStart(2, '0')
+  return m + ':' + s
+})
 let lastDriverMessage = ''
 
 /* 只接收驱动状态字段，避免把 WS 消息里的 type 等杂项混进状态对象 */
-const DRIVER_FIELDS = ['state', 'message', 'screens', 'keyword', 'delayMs', 'remainMs']
+const DRIVER_FIELDS = ['state', 'message', 'screens', 'keyword', 'delayMs', 'remainMs', 'mode', 'restRemainMs']
 
 function applyDriver(d) {
   if (!d || !d.state) return
@@ -568,10 +584,11 @@ function applyDriver(d) {
   })
   driverState.value = next
   if (d.remainMs !== undefined) remainBaseAt = Date.now()
+  if (d.restRemainMs !== undefined) restBaseAt = Date.now()
   if (d.message && d.message !== lastDriverMessage) {
     lastDriverMessage = d.message
-    // 观看进度每 5 秒变一次，不写事件流，避免刷屏
-    if (!String(d.message).includes('养号观看中')) {
+    // 观看/休息进度每几秒变一次，不写事件流，避免刷屏
+    if (!String(d.message).includes('养号观看中') && !String(d.message).includes('休息 ')) {
       pushEvent(d.message, d.state === 'PAUSED_BLOCKED' || d.state === 'PAUSED_OFFLINE' ? 'bad' : 'info')
     }
   }
@@ -594,9 +611,10 @@ async function startDriver() {
     return
   }
   try {
-    const r = await api.cdpDriverStart(terminalId.value, props.slot, props.slot === 'search' ? keyword.value.trim() : '')
+    const mode = props.slot === 'search' ? searchMode.value : 'auto'
+    const r = await api.cdpDriverStart(terminalId.value, props.slot, props.slot === 'search' ? keyword.value.trim() : '', mode)
     applyDriver(r && r.data)
-    ElMessage.success('后端已接管下滑，关闭本页也会继续采集')
+    ElMessage.success(mode === 'manual' ? '已按手动模式启动，不自动换词' : '后端已接管下滑，关闭本页也会继续采集')
   } catch (e) {
     ElMessage.error(e.message)
   }
@@ -733,7 +751,7 @@ async function doSearch() {
   // 后端驱动在跑时，换词也交给后端（start 即换词重启），避免两边各发一次导航互相打断
   if (driverRunning.value) {
     try {
-      const r = await api.cdpDriverStart(terminalId.value, props.slot, word)
+      const r = await api.cdpDriverStart(terminalId.value, props.slot, word, searchMode.value)
       applyDriver(r && r.data)
       pushEvent('已通知后端换词：' + word)
     } catch (e) {
@@ -1218,6 +1236,7 @@ const lastLogin = localStorage.getItem('dya_last_login') || ''
               {{ driverRunning
                 ? (driverState.state === 'PAUSED_BLOCKED' ? '等待人工过验证，过完自动继续'
                   : driverState.state === 'PAUSED_OFFLINE' ? '通道断开，自动重连中'
+                  : driverState.state === 'RESTING' ? '下滑到底，休息 ' + driverRestRemain + ' 后换词'
                   : driverState.state === 'WATCHING' ? driverState.message
                   : (props.slot === 'search' ? '剩余 ' + driverRemain : '运行中，手动停止'))
                 : (props.slot === 'search' ? '单次上限 5 分钟 · 关页也会继续跑' : '不限时 · 关页也会继续跑') }}
@@ -1230,12 +1249,19 @@ const lastLogin = localStorage.getItem('dya_last_login') || ''
         </div>
 
         <div class="action-group" v-if="props.slot !== 'feed'">
-          <div class="group-label">关键词搜索</div>
+          <div class="group-label">
+            关键词搜索
+            <el-radio-group v-model="searchMode" size="small" class="mode-switch" @change="onSearchModeChange">
+              <el-radio-button label="auto">自动</el-radio-button>
+              <el-radio-button label="manual">手动</el-radio-button>
+            </el-radio-group>
+            <span class="unit">{{ searchMode === 'auto' ? '词库轮换，下滑到底歇 3-5 分钟后换词' : '只按你输入的词跑，不自动换词' }}</span>
+          </div>
           <div class="search-row">
             <el-input v-model="keyword" placeholder="搜索关键词，如 AI漫剧" :disabled="wsState !== 'ready'" @keyup.enter="doSearch" />
             <el-button type="primary" plain :disabled="wsState !== 'ready'" @click="doSearch">搜索</el-button>
           </div>
-          <div class="kw-lib">
+          <div class="kw-lib" v-if="searchMode === 'auto'">
             <div class="kw-head">
               <span class="label">推荐词库</span>
               <span class="unit">{{ kwCountdown ? '下次刷新 ' + kwCountdown : '每 5 分钟刷新一批' }}</span>

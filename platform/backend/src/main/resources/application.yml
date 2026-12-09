@@ -67,6 +67,9 @@ app:
       switch-feed-after: 40
       switch-cooldown-ms: 300000
       no-progress-rotate-ms: 60000
+      # 自动模式换词前休息 3~5 分钟，降低搜索风控（手动模式不受限）
+      search-switch-rest-min-ms: 180000
+      search-switch-rest-max-ms: 300000
       auto-search-idle-ms: 180000
       idle-stop-ms: 1800000
       blocked-probe-ms: 8000
@@ -90,10 +93,12 @@ app:
       detail-load-wait-ms: 2500
       # 三连养号：小号灰度期间打开，主力号建议保持 false
       interact-enabled: ${CDP_DRIVER_INTERACT_ENABLED:true}
+      # 只对识别为 AI 漫剧的视频三连，其它内容只看不互动
+      interact-ai-only: ${CDP_DRIVER_INTERACT_AI_ONLY:true}
       like-probability: 0.5
       collect-probability: 0.25
       follow-probability: 0.1
-      daily-interact-limit: 100
+      daily-interact-limit: 50
   worker:
     # 与 systemd TimeoutStartSec 对应的判定阈值
     timeout-start-sec: 240

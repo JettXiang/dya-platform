@@ -38,6 +38,12 @@ public class CdpDriverProperties {
     /** 连续多久没有新增扫描内容就强制换词。 */
     private long noProgressRotateMs = 60 * 1000L;
 
+    /** 自动模式下换词前休息时长下限：搜完一个词下滑到底后先歇一会儿，降低搜索风控。 */
+    private long searchSwitchRestMinMs = 3 * 60 * 1000L;
+
+    /** 换词前休息时长上限。 */
+    private long searchSwitchRestMaxMs = 5 * 60 * 1000L;
+
     /** 下滑停止后多久没有任何搜索操作就自动取词续跑，0 表示关闭。 */
     private long autoSearchIdleMs = 3 * 60 * 1000L;
 
@@ -114,7 +120,10 @@ public class CdpDriverProperties {
     private double followProbability = 0.1;
 
     /** 每天三连总次数上限，超过当天不再互动。 */
-    private int dailyInteractLimit = 100;
+    private int dailyInteractLimit = 50;
+
+    /** 只对识别为 AI 漫剧的视频三连，其余内容只看不互动。 */
+    private boolean interactAiOnly = true;
 
     public boolean isEnabled() {
         return enabled;
@@ -186,6 +195,22 @@ public class CdpDriverProperties {
 
     public void setNoProgressRotateMs(long noProgressRotateMs) {
         this.noProgressRotateMs = noProgressRotateMs;
+    }
+
+    public long getSearchSwitchRestMinMs() {
+        return searchSwitchRestMinMs;
+    }
+
+    public void setSearchSwitchRestMinMs(long searchSwitchRestMinMs) {
+        this.searchSwitchRestMinMs = searchSwitchRestMinMs;
+    }
+
+    public long getSearchSwitchRestMaxMs() {
+        return searchSwitchRestMaxMs;
+    }
+
+    public void setSearchSwitchRestMaxMs(long searchSwitchRestMaxMs) {
+        this.searchSwitchRestMaxMs = searchSwitchRestMaxMs;
     }
 
     public long getAutoSearchIdleMs() {
@@ -378,5 +403,13 @@ public class CdpDriverProperties {
 
     public void setDailyInteractLimit(int dailyInteractLimit) {
         this.dailyInteractLimit = dailyInteractLimit;
+    }
+
+    public boolean isInteractAiOnly() {
+        return interactAiOnly;
+    }
+
+    public void setInteractAiOnly(boolean interactAiOnly) {
+        this.interactAiOnly = interactAiOnly;
     }
 }
