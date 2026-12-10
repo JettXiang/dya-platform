@@ -578,20 +578,34 @@ public class CdpScrollDriver {
             }
             // 看完再互动，顺序更像真人：识别为 AI 漫剧才三连，其余直接划走
             if (props.isInteractEnabled()) {
+                // 观看期间终端可能重连，旧 session 读页面会直接返回空串，先换成当前会话
+                CdpSession cur = sessionSupplier.get();
+                if (cur != null && cur.isAlive()) {
+                    session = cur;
+                }
                 String awemeId = clickedAwemeId.isEmpty() ? awemeIdFromUrl(session.getCurrentUrl()) : clickedAwemeId;
                 boolean allowInteract = true;
                 if (props.isInteractAiOnly()) {
-                    String kind = session.evaluate(AI_KIND_JS, 4000);
+                    String kind = session.evaluate(AI_KIND_JS, 6000);
+                    if (kind == null || kind.isEmpty()) {
+                        sleepMs(400);
+                        CdpSession again = sessionSupplier.get();
+                        if (again != null && again.isAlive()) {
+                            session = again;
+                        }
+                        kind = session.evaluate(AI_KIND_JS, 6000);
+                    }
                     allowInteract = "ai_comic".equals(kind);
                     message = allowInteract
                             ? "识别为 AI 漫剧，执行三连：" + awemeId
                             : "非 AI 漫剧内容，跳过三连：" + awemeId;
                     pushState(session);
-                    log.info("[interact] {}:{} AI 判定 {} -> {}", terminalCode, slot, kind,
-                            allowInteract ? "三连" : "跳过");
+                    log.info("[interact] {}:{} AI 判定 {} -> {} (page={}, url={})", terminalCode, slot, kind,
+                            allowInteract ? "三连" : "跳过", pageType, session.getCurrentUrl());
                 }
                 if (allowInteract) {
-                    interact(session, awemeId);
+                    // AI 漫剧命中就三连全做，不再按概率只点其中一项
+                    interact(session, awemeId, props.isInteractAiOnly());
                 }
             }
             // 返回列表页：先按 Esc 关弹层，再按需要后退
@@ -615,22 +629,25 @@ public class CdpScrollDriver {
         }
     }
 
-    /** 三连互动：默认关闭；打开后先检查每日上限，再按概率点赞/收藏/关注。 */
-    private void interact(CdpSession session, String awemeId) {
+    /**
+     * 三连互动：先检查每日上限。
+     * allThree=true（AI 漫剧命中）时点赞/收藏/关注必做；否则按配置概率各掷一次。
+     */
+    private void interact(CdpSession session, String awemeId, boolean allThree) {
         int limit = props.getDailyInteractLimit();
         if (limit > 0 && session.todayInteractions() >= limit) {
             log.info("[interact] {}:{} 今日三连已达上限 {} 次，跳过", terminalCode, slot, limit);
             return;
         }
-        if (ThreadLocalRandom.current().nextDouble() < props.getLikeProbability()) {
+        if (allThree || ThreadLocalRandom.current().nextDouble() < props.getLikeProbability()) {
             clickByDataE2e(session, "video-player-digg", "点赞", "like", awemeId);
         }
         sleepMs(1200 + ThreadLocalRandom.current().nextInt(1800));
-        if (ThreadLocalRandom.current().nextDouble() < props.getCollectProbability()) {
+        if (allThree || ThreadLocalRandom.current().nextDouble() < props.getCollectProbability()) {
             clickByDataE2e(session, "video-player-collect", "收藏", "collect", awemeId);
         }
         sleepMs(1200 + ThreadLocalRandom.current().nextInt(1800));
-        if (ThreadLocalRandom.current().nextDouble() < props.getFollowProbability()) {
+        if (allThree || ThreadLocalRandom.current().nextDouble() < props.getFollowProbability()) {
             clickFollow(session, awemeId);
         }
     }
