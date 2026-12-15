@@ -400,14 +400,14 @@ public class CdpSession implements AutoCloseable {
                 return;
             }
             send("Page.startScreencast", Map.of(
-                    "format", "jpeg", "quality", 65,
-                    "maxWidth", 1280, "maxHeight", 800, "everyNthFrame", 1));
+                    "format", "jpeg", "quality", 45,
+                    "maxWidth", 960, "maxHeight", 600, "everyNthFrame", 1));
         }, 300, java.util.concurrent.TimeUnit.MILLISECONDS);
     }
 
     /**
-     * 画面看门狗：有人看但 8 秒没有新帧，说明 Chrome 那边的推流已经哑了，
-     * 重启一次；两次重启之间至少隔 15 秒，避免来回抖。
+     * 画面看门狗：有人看但 15 秒没有新帧，说明 Chrome 那边的推流已经哑了，
+     * 重启一次；两次重启之间至少隔 20 秒，避免弱机被反复重启放大抖动。
      */
     private void startFrameWatchdog() {
         frameWatchdog = SCHED.scheduleWithFixedDelay(() -> {
@@ -415,8 +415,8 @@ public class CdpSession implements AutoCloseable {
                 return;
             }
             long now = System.currentTimeMillis();
-            if (now - lastFrameAt > 8000 && now - lastRestartAt > 15000) {
-                log.info("{} 8 秒无画面，重启推流", terminalCode);
+            if (now - lastFrameAt > 15000 && now - lastRestartAt > 20000) {
+                log.info("{} 15 秒无画面，重启推流", terminalCode);
                 restartScreencast();
             }
         }, 5, 5, java.util.concurrent.TimeUnit.SECONDS);

@@ -299,6 +299,8 @@ public class CdpScrollDriver {
                 log.info("{}:{} 验证/限制已解除，恢复", terminalCode, slot);
                 return jitteredDelay();
             }
+            // 暂停期间每次 tick 都刷新文案，避免界面上残留「随机休息」这类旧提示
+            message = "页面出现验证码或访问频率限制，已暂停下滑；恢复后自动继续";
             return Math.max(1000, props.getBlockedProbeMs());
         }
 

@@ -98,6 +98,12 @@ public class CdpWebSocketHandler extends TextWebSocketHandler {
                         cdp.close();
                         rt.cdp = null;
                     }
+                    long nowMs = System.currentTimeMillis();
+                    if (nowMs < rt.rebuildBlockedUntil) {
+                        // 通道抖动退避期内不再重建，让前端过几秒再来（前端自己会指数退避重连）
+                        throw new IllegalStateException("采集通道抖动，"
+                                + ((rt.rebuildBlockedUntil - nowMs) / 1000 + 1) + " 秒后自动重连");
+                    }
                     String pageWs = client.ensureDouyinPage(entryUrlFor(slot), slot);
                     CdpSession created = new CdpSession(pageWs, ownerOf(terminal, collector),
                             terminalId, ingest, mapper, payload -> { });
@@ -106,6 +112,7 @@ public class CdpWebSocketHandler extends TextWebSocketHandler {
                     created.detach();
                     bindDeadCallback(rt, created);
                     rt.cdp = created;
+                    rt.sessionBoundAt = System.currentTimeMillis();
                     rt.collector = ownerOf(terminal, collector);
                     cdp = created;
                 }
@@ -277,6 +284,11 @@ public class CdpWebSocketHandler extends TextWebSocketHandler {
                 // 驱动已被回收：只取不建，避免槽位关闭前又拉起一条没人用的会话
                 return null;
             }
+            long now = System.currentTimeMillis();
+            if (now < rt.rebuildBlockedUntil) {
+                // 通道抖动退避期内不再重建，等驱动下一轮 tick 自然重试
+                return null;
+            }
             try {
                 Map<String, Object> terminal = terminals.byCode(terminalId);
                 if (terminal == null) {
@@ -290,6 +302,7 @@ public class CdpWebSocketHandler extends TextWebSocketHandler {
                 created.detach();
                 bindDeadCallback(rt, created);
                 rt.cdp = created;
+                rt.sessionBoundAt = System.currentTimeMillis();
                 log.info("槽位 {}:{} 驱动自动重建采集会话成功", terminalId, slot);
                 return created;
             } catch (Exception ex) {
@@ -307,6 +320,17 @@ public class CdpWebSocketHandler extends TextWebSocketHandler {
                     return;
                 }
                 rt.cdp = null;
+                // 刚建就掉说明通道本身在抖，按 10/30/60 秒退避重建；活过 90 秒算正常掉线，从头计数
+                long now = System.currentTimeMillis();
+                long lived = rt.sessionBoundAt == 0 ? 0 : now - rt.sessionBoundAt;
+                if (lived > 90_000L) {
+                    rt.deadStreak = 1;
+                } else {
+                    rt.deadStreak = Math.min(rt.deadStreak + 1, 6);
+                }
+                long backoff = rt.deadStreak <= 1 ? 10_000L : rt.deadStreak == 2 ? 30_000L : 60_000L;
+                rt.rebuildBlockedUntil = now + backoff;
+                rt.sessionBoundAt = 0;
                 WebSocketSession owner = rt.owner;
                 if (owner != null && owner.isOpen()) {
                     try {
@@ -394,6 +418,12 @@ public class CdpWebSocketHandler extends TextWebSocketHandler {
         private CdpScrollDriver driver;
         /** 最近一次建立会话时的归属账号，驱动重建时沿用。 */
         private String collector;
+        /** 连续「刚建就掉」的次数，用于重建退避，避免弱网机器每十几秒重建一次。 */
+        private int deadStreak;
+        /** 退避截止时间点，之前不再新建会话。 */
+        private long rebuildBlockedUntil;
+        /** 当前会话建立时间，用来判断是不是刚建就死。 */
+        private long sessionBoundAt;
 
         private SlotRuntime(String key) {
             this.key = key;
