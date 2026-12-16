@@ -62,6 +62,8 @@ public class CdpScrollDriver {
     private volatile long restUntil;
     /** 休息结束后要换的词，休息期间预先选好。 */
     private volatile String pendingKeyword = "";
+    /** 本次暂停是不是抖音网关 502：502 属于网关级限流，探测间隔要拉长。 */
+    private volatile boolean blockedBy502;
     private volatile boolean closed;
     /** 已互动过的「动作:awemeId」，避免重复点击把点赞取消。 */
     private final java.util.Set<String> interacted = java.util.concurrent.ConcurrentHashMap.newKeySet();
@@ -130,6 +132,7 @@ public class CdpScrollDriver {
         searchMode = "manual".equalsIgnoreCase(mode) ? "manual" : "auto";
         restUntil = 0;
         pendingKeyword = "";
+        blockedBy502 = false;
         session.setListening(true);
         prepare(session, word);
         state = State.RUNNING;
@@ -154,6 +157,7 @@ public class CdpScrollDriver {
         state = State.STOPPED;
         restUntil = 0;
         pendingKeyword = "";
+        blockedBy502 = false;
         message = reason == null || reason.isBlank() ? "已停止" : reason;
         lastKeywordAt = System.currentTimeMillis();
         screens = 0;
@@ -279,20 +283,24 @@ public class CdpScrollDriver {
             pushState(session);
         }
 
-        // 验证码：命中就先停手，每 8 秒探一次是否解封
+        // 验证码 / 频率限制 / 抖音网关 502：命中就先停手，按类型决定探测间隔
         boolean urlBlocked = isBlockedUrl(session.getCurrentUrl());
         if (urlBlocked || state == State.PAUSED_BLOCKED) {
             if (state != State.PAUSED_BLOCKED) {
                 state = State.PAUSED_BLOCKED;
                 pausedAt = System.currentTimeMillis();
-                message = "页面出现验证码或访问频率限制，已暂停下滑；恢复后自动继续";
+                blockedBy502 = is502Page(session);
+                message = blockedBy502
+                        ? "抖音搜索网关 502（被限流），已暂停下滑；恢复后自动继续"
+                        : "页面出现验证码或访问频率限制，已暂停下滑；恢复后自动继续";
                 pushState(session);
-                log.info("{}:{} 命中验证码/频率限制，暂停", terminalCode, slot);
+                log.info("{}:{} {}，暂停", terminalCode, slot, blockedBy502 ? "搜索页 502" : "命中验证码/频率限制");
             }
             if (!urlBlocked && !pageLooksBlocked(session)) {
                 state = State.RUNNING;
                 message = "限制已解除，自动继续下滑";
                 pausedAt = 0;
+                blockedBy502 = false;
                 lastProgressAt = System.currentTimeMillis();
                 delayMs = (int) baseDelay();
                 pushState(session);
@@ -300,8 +308,11 @@ public class CdpScrollDriver {
                 return jitteredDelay();
             }
             // 暂停期间每次 tick 都刷新文案，避免界面上残留「随机休息」这类旧提示
-            message = "页面出现验证码或访问频率限制，已暂停下滑；恢复后自动继续";
-            return Math.max(1000, props.getBlockedProbeMs());
+            message = blockedBy502
+                    ? "抖音搜索网关 502（被限流），已暂停下滑；恢复后自动继续"
+                    : "页面出现验证码或访问频率限制，已暂停下滑；恢复后自动继续";
+            // 502 是网关级限流，探太快只会继续挨打，5 分钟探一次
+            return Math.max(1000, blockedBy502 ? 300_000L : props.getBlockedProbeMs());
         }
 
         // 换词休息：下滑到底后先歇 3~5 分钟再搜下一个词，期间不滚动不互动
@@ -415,7 +426,7 @@ public class CdpScrollDriver {
             if (force) {
                 CdpSession cur = sessionSupplier.get();
                 if (cur != null && cur.isAlive() && pageLooksBlocked(cur)) {
-                    stop("手动搜索被限流（搜索过于频繁），请过一会儿再试");
+                    stop("手动搜索被限流（验证码/网关502），请过一会儿再试");
                 } else {
                     stop("手动模式已下滑到底，等待输入新搜索词");
                 }
@@ -430,13 +441,16 @@ public class CdpScrollDriver {
         if (session == null || !session.isAlive()) {
             return;
         }
-        // 下滑到底时先确认是不是被限流：搜索过于频繁就别再换词，越搜越黑
+        // 下滑到底时先确认是不是被限流：搜索过于频繁 / 网关 502 就别再换词，越搜越黑
         if (force && pageLooksBlocked(session)) {
             state = State.PAUSED_BLOCKED;
             pausedAt = System.currentTimeMillis();
-            message = "搜索被限流（过于频繁），已停止下滑，限制解除后自动继续";
+            blockedBy502 = is502Page(session);
+            message = blockedBy502
+                    ? "抖音搜索网关 502（被限流），已停止下滑；恢复后自动继续"
+                    : "搜索被限流（过于频繁），已停止下滑，限制解除后自动继续";
             pushState(session);
-            log.info("{}:{} 下滑到底发现搜索被限流，暂停", terminalCode, slot);
+            log.info("{}:{} 下滑到底发现{}，暂停", terminalCode, slot, blockedBy502 ? "搜索页 502" : "搜索被限流");
             return;
         }
         String next = keywords.pickForDriver(keyword);
@@ -933,13 +947,22 @@ public class CdpScrollDriver {
                 java.util.regex.Pattern.CASE_INSENSITIVE).matcher(url).find();
     }
 
-    /** 验证码/频率限制有时是弹层、URL 不变，读一眼页面文字确认是否还在限制态；异常按仍在限制处理。 */
+    /** 验证码/频率限制/网关 502 有时是弹层、URL 不变，读一眼页面文字确认是否还在限制态；异常按仍在限制处理。 */
     private boolean pageLooksBlocked(CdpSession session) {
         String result = session.evaluate(
                 "(()=>{try{var t=(document.body?document.body.innerText:'').slice(0,3000);"
-                        + "return /验证码|滑块|captcha|过于频繁|操作太频繁|请求太频繁/i.test(t)?'blocked':'ok'}catch(e){return 'blocked'}})()",
+                        + "return /验证码|滑块|captcha|过于频繁|操作太频繁|请求太频繁|502 Bad Gateway|kngx/i.test(t)?'blocked':'ok'}catch(e){return 'blocked'}})()",
                 4000);
         return !"ok".equals(result);
+    }
+
+    /** 抖音搜索网关 502 页面：标题或正文里出现 502 Bad Gateway / kngx。 */
+    private boolean is502Page(CdpSession session) {
+        String result = session.evaluate(
+                "(()=>{try{var t=(document.title||'')+' '+((document.body&&document.body.innerText)||'').slice(0,200);"
+                        + "return /502 Bad Gateway|kngx/i.test(t)?'y':'n'}catch(e){return 'n'}})()",
+                3000);
+        return "y".equals(result);
     }
 
     private void pushState(CdpSession session) {

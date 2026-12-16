@@ -89,8 +89,10 @@ public class AlertMonitor {
                 String key = terminal + ":" + slot;
 
                 if ("PAUSED_BLOCKED".equals(state)) {
-                    raise("captcha", terminal, slot, "出现人机验证",
-                            "槽位 " + slot + " 出现验证码，已暂停下滑，请到采集画面手动过验证。");
+                    // 直接用驱动当前文案：验证码 / 搜索过于频繁 / 网关 502 都要能区分
+                    String driverMsg = String.valueOf(row.getOrDefault("message", "已暂停下滑"));
+                    raise("captcha", terminal, slot, "采集受限暂停",
+                            "槽位 " + slot + "：" + driverMsg + "（恢复后会自动继续，必要时到采集画面人工确认）");
                 } else {
                     clearActive("captcha", terminal, slot);
                 }
