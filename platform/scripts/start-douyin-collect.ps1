@@ -40,6 +40,8 @@ if (-not $cdpUp) {
          ' --remote-allow-origins=http://127.0.0.1:19203,http://localhost:19203' +
          ' --user-data-dir="' + $profile + '"' +
          ' --window-size=1920,1080 --start-maximized' +
+         ' --disable-background-timer-throttling --disable-backgrounding-occluded-windows' +
+         ' --disable-renderer-backgrounding' +
          ' --restore-last-session --no-first-run --no-default-browser-check' +
          ' https://www.douyin.com/user/self'
   Invoke-CimMethod -ClassName Win32_Process -MethodName Create -Arguments @{ CommandLine = $cmd } | Out-Null

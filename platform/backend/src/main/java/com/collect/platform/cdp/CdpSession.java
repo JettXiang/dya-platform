@@ -60,6 +60,10 @@ public class CdpSession implements AutoCloseable {
     private volatile String currentUrl = "";
     private volatile boolean shotBusy;
     private volatile boolean shotLoopOn;
+    /** 采集页在后台标签页：Chrome 会挂起推流并让截图挂住，此时不能判通道死。 */
+    private volatile boolean pageHidden;
+    /** 后台提示只打一次日志，避免刷屏。 */
+    private volatile boolean hiddenLogged;
     /** 看门狗和兜底截图的句柄：close 时必须取消，否则静态调度池里越积越多。 */
     private volatile java.util.concurrent.ScheduledFuture<?> frameWatchdog;
     private volatile java.util.concurrent.ScheduledFuture<?> shotFallback;
@@ -151,6 +155,8 @@ public class CdpSession implements AutoCloseable {
             send("Page.enable", null);
             send("Network.enable", Map.of("maxTotalBufferSize", 50 * 1024 * 1024));
             send("Runtime.enable", null);
+            pageHidden = false;
+            hiddenLogged = false;
             restartScreencast();
             startShotFallback();
             startFrameWatchdog();
@@ -411,7 +417,7 @@ public class CdpSession implements AutoCloseable {
      */
     private void startFrameWatchdog() {
         frameWatchdog = SCHED.scheduleWithFixedDelay(() -> {
-            if (closed || !attached) {
+            if (closed || !attached || pageHidden) {
                 return;
             }
             long now = System.currentTimeMillis();
@@ -447,10 +453,33 @@ public class CdpSession implements AutoCloseable {
             return;
         }
         long now0 = System.currentTimeMillis();
+        // 后台标签页：不推流也不回截图属正常，只定期确认是否回到前台，别把会话判死
+        if (pageHidden) {
+            if (now0 - shotAt > 10000) {
+                shotAt = now0;
+                if (!pageLooksHidden()) {
+                    pageHidden = false;
+                    hiddenLogged = false;
+                    log.info("{} 采集页回到前台，恢复推流", terminalCode);
+                    restartScreencast();
+                }
+            }
+            return;
+        }
         // 上一次截图请求丢了响应时把 busy 解开，否则兜底永远不再发新图
         if (shotBusy && now0 - shotAt > 5000) {
             shotBusy = false;
             if (++shotTimeouts >= 3) {
+                if (pageLooksHidden()) {
+                    pageHidden = true;
+                    shotTimeouts = 0;
+                    shotAt = now0;
+                    if (!hiddenLogged) {
+                        hiddenLogged = true;
+                        log.info("{} 采集页在后台，暂停推流与截图（切到前台自动恢复）", terminalCode);
+                    }
+                    return;
+                }
                 markDead("兜底截图连续超时");
                 return;
             }
@@ -478,6 +507,28 @@ public class CdpSession implements AutoCloseable {
         });
         write(Map.of("id", id, "method", "Page.captureScreenshot",
                 "params", Map.of("format", "jpeg", "quality", 60)));
+    }
+
+    /** 采集页当前是否在后台标签页（后台时 Chrome 会挂起推流）。 */
+    private boolean pageLooksHidden() {
+        String state = evalQuick("document.visibilityState", 1500);
+        return "hidden".equals(state);
+    }
+
+    /** 同步执行一小段 JS 拿返回值，读页面状态用。 */
+    private String evalQuick(String expression, long timeoutMs) {
+        java.util.concurrent.CompletableFuture<String> future = new java.util.concurrent.CompletableFuture<>();
+        long id = cmdId.incrementAndGet();
+        callbacks.put(id, resp -> future.complete(
+                resp.path("result").path("result").path("value").asText("")));
+        write(Map.of("id", id, "method", "Runtime.evaluate",
+                "params", Map.of("expression", expression, "returnByValue", true)));
+        try {
+            return future.get(Math.max(500, timeoutMs), java.util.concurrent.TimeUnit.MILLISECONDS);
+        } catch (Exception ex) {
+            callbacks.remove(id);
+            return "";
+        }
     }
 
     private void onFrame(JsonNode params) {
