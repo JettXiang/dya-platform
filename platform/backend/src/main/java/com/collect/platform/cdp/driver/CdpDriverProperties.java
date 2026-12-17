@@ -125,6 +125,12 @@ public class CdpDriverProperties {
     /** 只对识别为 AI 漫剧的视频三连，其余内容只看不互动。 */
     private boolean interactAiOnly = true;
 
+    /** 三连点击走拟人鼠标轨迹（CDP 真实鼠标事件）；关掉退回 JS click。 */
+    private boolean humanClickEnabled = true;
+
+    /** 拟人点击抖动强度 0-100（55 ≈ 中档）。 */
+    private int jitterPercent = 55;
+
     public boolean isEnabled() {
         return enabled;
     }
@@ -411,5 +417,21 @@ public class CdpDriverProperties {
 
     public void setInteractAiOnly(boolean interactAiOnly) {
         this.interactAiOnly = interactAiOnly;
+    }
+
+    public boolean isHumanClickEnabled() {
+        return humanClickEnabled;
+    }
+
+    public void setHumanClickEnabled(boolean humanClickEnabled) {
+        this.humanClickEnabled = humanClickEnabled;
+    }
+
+    public int getJitterPercent() {
+        return jitterPercent;
+    }
+
+    public void setJitterPercent(int jitterPercent) {
+        this.jitterPercent = jitterPercent;
     }
 }

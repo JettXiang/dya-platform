@@ -676,7 +676,9 @@ public class CdpScrollDriver {
                     awemeId == null || awemeId.isEmpty() ? "(no-aweme)" : "(done)");
             return;
         }
-        String result = session.evaluate(FOLLOW_JS, 3000);
+        String result = props.isHumanClickEnabled()
+                ? humanClickFollow(session)
+                : session.evaluate(FOLLOW_JS, 3000);
         if ("ok".equals(result)) {
             interacted.add(key);
             session.markInteraction(awemeId, "follow", slot);
@@ -695,9 +697,9 @@ public class CdpScrollDriver {
                     awemeId == null || awemeId.isEmpty() ? "(no-aweme)" : "(done)");
             return;
         }
-        String js = "(()=>{try{var d=document.querySelector('[data-e2e=\"" + dataE2e + "\"]');"
-                + "if(!d)return 'notfound';d.click();return 'ok'}catch(e){return 'error'}})()";
-        String result = session.evaluate(js, 3000);
+        String result = props.isHumanClickEnabled()
+                ? humanClickByDataE2e(session, dataE2e)
+                : jsClickByDataE2e(session, dataE2e);
         if ("ok".equals(result)) {
             interacted.add(key);
             session.markInteraction(awemeId, type, slot);
@@ -706,6 +708,128 @@ public class CdpScrollDriver {
         }
         log.info("[interact] {}:{} {} -> {} (aweme={})", terminalCode, slot, label, result, awemeId);
     }
+
+    /** 旧路径：JS 元素 click。humanClickEnabled=false 时使用。 */
+    private String jsClickByDataE2e(CdpSession session, String dataE2e) {
+        String js = "(()=>{try{var d=document.querySelector('[data-e2e=\"" + dataE2e + "\"]');"
+                + "if(!d)return 'notfound';d.click();return 'ok'}catch(e){return 'error'}})()";
+        return session.evaluate(js, 3000);
+    }
+
+    /**
+     * 拟人路径：取元素中心 → CDP 真实鼠标事件（轨迹移动 + 按下/抬起）→ 查状态确认。
+     * data-e2e-state 不含 no- 即已点（video-player-digged / video-player-collected）；
+     * 已点过直接算 done，避免再点一次把点赞取消。未确认时重试一次。
+     */
+    private String humanClickByDataE2e(CdpSession session, String dataE2e) {
+        for (int attempt = 0; attempt < 2; attempt++) {
+            String info = session.evaluate(rectInfoJs(dataE2e), 3000);
+            if (info == null || info.isEmpty()) {
+                return "notfound";
+            }
+            String[] parts = info.split(",", 3);
+            if (parts.length < 3) {
+                return "error";
+            }
+            if (!parts[2].contains("no-")) {
+                return attempt == 0 ? "done" : "ok";
+            }
+            try {
+                session.humanClick(Double.parseDouble(parts[0]), Double.parseDouble(parts[1]),
+                        props.getJitterPercent());
+            } catch (NumberFormatException ex) {
+                return "error";
+            }
+            sleepMs(650 + ThreadLocalRandom.current().nextInt(300));
+            String after = session.evaluate(stateJs(dataE2e), 3000);
+            if (after != null && !after.isEmpty() && !after.contains("no-")) {
+                return "ok";
+            }
+        }
+        return "unconfirmed";
+    }
+
+    /** 取元素中心坐标与 data-e2e-state，返回 "x,y,state"；元素不可见返回空串。 */
+    private static String rectInfoJs(String dataE2e) {
+        return "(()=>{try{var d=document.querySelector('[data-e2e=\"" + dataE2e + "\"]');"
+                + "if(!d)return '';var r=d.getBoundingClientRect();"
+                + "if(r.width<=0||r.height<=0)return '';"
+                + "return (r.x+r.width/2)+','+(r.y+r.height/2)+','+(d.getAttribute('data-e2e-state')||'');"
+                + "}catch(e){return ''}})()";
+    }
+
+    private static String stateJs(String dataE2e) {
+        return "(()=>{try{var d=document.querySelector('[data-e2e=\"" + dataE2e + "\"]');"
+                + "return d?(d.getAttribute('data-e2e-state')||''):'';}catch(e){return ''}})()";
+    }
+
+    /**
+     * 拟人路径的关注：定位关注按钮（feed-follow-icon 或作者区「关注」button）→ 真实鼠标点击 →
+     * 查按钮文字是否变「已关注」确认，未确认重试一次。
+     */
+    private String humanClickFollow(CdpSession session) {
+        for (int attempt = 0; attempt < 2; attempt++) {
+            String info = session.evaluate(FOLLOW_RECT_JS, 3000);
+            if (info == null || info.isEmpty()) {
+                return "notfound";
+            }
+            String[] parts = info.split(",", 3);
+            if (parts.length < 3) {
+                return "error";
+            }
+            if ("done".equals(parts[2])) {
+                return attempt == 0 ? "done" : "ok";
+            }
+            try {
+                session.humanClick(Double.parseDouble(parts[0]), Double.parseDouble(parts[1]),
+                        props.getJitterPercent());
+            } catch (NumberFormatException ex) {
+                return "error";
+            }
+            sleepMs(650 + ThreadLocalRandom.current().nextInt(300));
+            String after = session.evaluate(FOLLOW_STATE_JS, 3000);
+            if ("done".equals(after)) {
+                return "ok";
+            }
+        }
+        return "unconfirmed";
+    }
+
+    /** 关注按钮定位：返回 "x,y,no-follow"；已关注返回 "0,0,done"；找不到返回空串。 */
+    private static final String FOLLOW_RECT_JS = """
+            (()=>{try{
+              var icons=document.querySelectorAll('[data-e2e="feed-follow-icon"]');
+              for(var k=0;k<icons.length;k++){
+                var ir=icons[k].getBoundingClientRect();
+                if(ir.width<=0)continue;
+                var it=(icons[k].innerText||'').trim();
+                if(it.indexOf('已关注')>=0)return '0,0,done';
+                return (ir.x+ir.width/2)+','+(ir.y+ir.height/2)+',no-follow'
+              }
+              var bs=document.querySelectorAll('button');
+              for(var i=0;i<bs.length;i++){
+                var t=(bs[i].innerText||'').trim();
+                if(t.indexOf('已关注')>=0)return '0,0,done';
+                if(t==='关注'){
+                  var r=bs[i].getBoundingClientRect();
+                  if(r.width<=0)continue;
+                  return (r.x+r.width/2)+','+(r.y+r.height/2)+',no-follow'
+                }
+              }
+              return ''
+            }catch(e){return ''}})()
+            """;
+
+    /** 关注状态：任一关注入口显示「已关注」即 done。 */
+    private static final String FOLLOW_STATE_JS = """
+            (()=>{try{
+              var icons=document.querySelectorAll('[data-e2e="feed-follow-icon"]');
+              for(var k=0;k<icons.length;k++){if((icons[k].innerText||'').indexOf('已关注')>=0)return 'done'}
+              var bs=document.querySelectorAll('button');
+              for(var i=0;i<bs.length;i++){if((bs[i].innerText||'').trim().indexOf('已关注')>=0)return 'done'}
+              return 'no'
+            }catch(e){return ''}})()
+            """;
 
     /** 从详情页 URL 里取 aweme_id：/video/7xxxxxxxxxx。 */
     private static String awemeIdFromUrl(String url) {

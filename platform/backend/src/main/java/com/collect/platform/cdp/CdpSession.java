@@ -1,5 +1,6 @@
 package com.collect.platform.cdp;
 
+import com.collect.platform.cdp.driver.HumanMouse;
 import com.collect.platform.video.VideoIngestService;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -15,6 +16,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CompletionStage;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ThreadLocalRandom;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.Consumer;
 
@@ -57,6 +59,10 @@ public class CdpSession implements AutoCloseable {
     private volatile long shotAt;
     private volatile int deviceWidth = 1280;
     private volatile int deviceHeight = 800;
+    /** 拟人鼠标：轨迹生成器（默认合成）与虚拟光标位置。 */
+    private final HumanMouse humanMouse = new HumanMouse();
+    private volatile double mouseX;
+    private volatile double mouseY;
     private volatile String currentUrl = "";
     private volatile boolean shotBusy;
     private volatile boolean shotLoopOn;
@@ -203,6 +209,47 @@ public class CdpSession implements AutoCloseable {
         send("Input.dispatchMouseEvent", Map.of(
                 "type", "mouseReleased", "x", x, "y", y,
                 "button", "left", "buttons", 0, "clickCount", 1));
+    }
+
+    /**
+     * 拟人点击：从虚拟光标当前位置沿合成轨迹移到目标，再按真实鼠标事件序列派发
+     * （moved 序列 → pressed → released），坐标是视口 CSS 像素。
+     *
+     * @param jitterPercent 抖动强度 0-100（55 ≈ 中档）
+     */
+    public void humanClick(double x, double y, int jitterPercent) {
+        double jf = HumanMouse.jitterFactor(jitterPercent);
+        double[] pt = humanMouse.clickPoint(x, y, jf);
+        double tx = pt[0];
+        double ty = pt[1];
+        for (HumanMouse.Step s : humanMouse.planMove(mouseX, mouseY, tx, ty, jf)) {
+            sleepQuiet(s.dtMs());
+            moveTo(s.x(), s.y());
+            mouseX = s.x();
+            mouseY = s.y();
+        }
+        if (Math.hypot(mouseX - tx, mouseY - ty) > 1.5) {
+            moveTo(tx, ty);
+            mouseX = tx;
+            mouseY = ty;
+        }
+        sleepQuiet(55 + ThreadLocalRandom.current().nextInt(106));
+        send("Input.dispatchMouseEvent", Map.of(
+                "type", "mousePressed", "x", tx, "y", ty,
+                "button", "left", "buttons", 1, "clickCount", 1));
+        sleepQuiet(35 + ThreadLocalRandom.current().nextInt(51));
+        send("Input.dispatchMouseEvent", Map.of(
+                "type", "mouseReleased", "x", tx, "y", ty,
+                "button", "left", "buttons", 0, "clickCount", 1));
+        sleepQuiet(70 + ThreadLocalRandom.current().nextInt(131));
+    }
+
+    private static void sleepQuiet(long ms) {
+        try {
+            Thread.sleep(ms);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        }
     }
 
     /** 按一次 Esc：详情弹层播放时用它关闭，回到列表。 */

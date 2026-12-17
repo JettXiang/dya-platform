@@ -99,6 +99,10 @@ app:
       collect-probability: 0.25
       follow-probability: 0.1
       daily-interact-limit: 50
+      # 三连点击走拟人鼠标轨迹（CDP 真实鼠标事件）；关掉退回 JS click
+      human-click-enabled: ${CDP_DRIVER_HUMAN_CLICK_ENABLED:true}
+      # 抖动强度 0-100（55 ≈ 中档）
+      jitter-percent: 55
   worker:
     # 与 systemd TimeoutStartSec 对应的判定阈值
     timeout-start-sec: 240
