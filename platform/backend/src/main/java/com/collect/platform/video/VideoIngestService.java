@@ -207,7 +207,7 @@ public class VideoIngestService {
                     trim(searchKeyword, 128), trim(sourceUrl, 512));
             if (rows > 0) {
                 inserted++;
-                upsertAuthor(author, secUid, collector, terminalCode);
+                upsertAuthor(author, secUid, collector, terminalCode, j);
             } else {
                 jdbc.update("""
                         UPDATE videos SET digg_count = ?, comment_count = ?, share_count = ?,
@@ -270,31 +270,35 @@ public class VideoIngestService {
         }
     }
 
-    /** 达人档案：首见归因只写一次，后续只刷新资料与作品数。 */
-    private void upsertAuthor(Map<String, Object> author, String secUid, String collector, String terminalCode) {
+    /** 达人档案：首见归因只写一次，后续只刷新资料与作品数；has_mix/has_ai 按本条作品真实值写。 */
+    private void upsertAuthor(Map<String, Object> author, String secUid, String collector, String terminalCode,
+                              Judgement j) {
         if (author == null || secUid == null) {
             return;
         }
+        int hasMix = j.hasMix() ? 1 : 0;
+        int hasAi = j.hasAi() ? 1 : 0;
         jdbc.update("""
                 INSERT INTO authors
                   (sec_uid, has_mix, has_ai, first_collected_at, last_collected_at,
                    nickname, unique_id, avatar_url, signature,
                    first_seen_collector, first_seen_terminal, video_count, mix_video_count, last_video_at)
-                VALUES (?,1,1,NOW(3),NOW(3),?,?,?,?,?,?,1,1,NOW(3))
+                VALUES (?,?,?,NOW(3),NOW(3),?,?,?,?,?,?,1,?,NOW(3))
                 ON DUPLICATE KEY UPDATE
-                  has_mix = 1, has_ai = 1,
+                  has_mix = GREATEST(has_mix, VALUES(has_mix)),
+                  has_ai = GREATEST(has_ai, VALUES(has_ai)),
                   last_collected_at = VALUES(last_collected_at),
                   nickname = COALESCE(VALUES(nickname), nickname),
                   unique_id = COALESCE(VALUES(unique_id), unique_id),
                   avatar_url = COALESCE(VALUES(avatar_url), avatar_url),
                   signature = COALESCE(VALUES(signature), signature),
                   video_count = video_count + 1,
-                  mix_video_count = mix_video_count + 1,
+                  mix_video_count = mix_video_count + VALUES(mix_video_count),
                   last_video_at = VALUES(last_video_at)
                 """,
-                secUid, trim(str(author.get("nickname")), 128), trim(str(author.get("unique_id")), 128),
+                secUid, hasMix, hasAi, trim(str(author.get("nickname")), 128), trim(str(author.get("unique_id")), 128),
                 trim(avatar(author), 1024), trim(str(author.get("signature")), 512),
-                trim(collector, 32), trim(terminalCode, 64));
+                trim(collector, 32), trim(terminalCode, 64), hasMix);
     }
 
     @SuppressWarnings("unchecked")
