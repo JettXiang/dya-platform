@@ -7,8 +7,13 @@ import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
 
 /**
  * 视频明细入库。来源：CDP 监听页面 JSON 响应（aweme_list）。
@@ -41,6 +46,12 @@ public class VideoIngestService {
             "解说", "讲剧", "拉片", "沙雕", "吐槽", "混剪", "搬运", "reaction",
             "预告", "花絮", "ai图片", "ai舞蹈"
     };
+
+    /** 搜索词里的 AI 泛词：不含内容限定信息，不参与关键词相关性判定。 */
+    private static final Set<String> GENERIC_KEYWORDS = Set.of(
+            "ai", "aigc", "ai短剧", "ai漫剧", "ai动漫", "ai动画", "ai视频", "ai创作",
+            "ai电影", "ai剧", "ai微短剧", "ai生成", "ai自制", "ai剧情", "ai小说", "ai漫画",
+            "ai-short-drama", "即梦", "ai短剧推荐", "ai漫剧推荐");
 
     private final JdbcTemplate jdbc;
 
@@ -148,6 +159,62 @@ public class VideoIngestService {
         return false;
     }
 
+    /**
+     * 关键词相关性打标（只打标不拦截）：搜索词去掉 AI 泛词后的限定词，
+     * 与标题共享任意连续 2 字即命中。返回 null 表示不适用（feed 流或纯泛词搜索词）。
+     */
+    static Integer keywordHit(String searchKeyword, String title) {
+        if (searchKeyword == null || searchKeyword.isBlank()) {
+            return null;
+        }
+        List<String> quals = new ArrayList<>();
+        for (String tok : searchKeyword.trim().split("\\s+")) {
+            String low = tok.toLowerCase(Locale.ROOT);
+            if (GENERIC_KEYWORDS.contains(low)) {
+                continue;
+            }
+            if (low.startsWith("aigc") && tok.length() > 4) {
+                quals.add(tok.substring(4));
+                continue;
+            }
+            if (low.startsWith("ai") && tok.length() > 2) {
+                String rest = tok.substring(2);
+                if (!GENERIC_KEYWORDS.contains(rest.toLowerCase(Locale.ROOT))) {
+                    quals.add(rest);
+                }
+                continue;
+            }
+            quals.add(tok);
+        }
+        if (quals.isEmpty()) {
+            return null;
+        }
+        String text = title == null ? "" : title.toLowerCase(Locale.ROOT);
+        Set<String> titleGrams = bigrams(text);
+        for (String q : quals) {
+            String ql = q.toLowerCase(Locale.ROOT);
+            if (ql.length() == 1) {
+                if (text.contains(ql)) {
+                    return 1;
+                }
+            } else if (!Collections.disjoint(bigrams(ql), titleGrams)) {
+                return 1;
+            }
+        }
+        return 0;
+    }
+
+    private static Set<String> bigrams(String s) {
+        if (s.length() < 2) {
+            return Set.of(s);
+        }
+        Set<String> out = new HashSet<>();
+        for (int i = 0; i + 2 <= s.length(); i++) {
+            out.add(s.substring(i, i + 2));
+        }
+        return out;
+    }
+
     @Transactional
     public int save(List<Map<String, Object>> items, String collector, String sourceUrl) {
         return doSave(items, collector, sourceUrl, null, null);
@@ -191,20 +258,21 @@ public class VideoIngestService {
             long share = num(stats, "share_count");
             long collect = num(stats, "collect_count");
             String url = "https://www.douyin.com/video/" + awemeId;
+            Integer kwHit = keywordHit(searchKeyword, title);
 
             int rows = jdbc.update("""
                     INSERT IGNORE INTO videos
                       (aweme_id, url, title, cover_url, author_sec_uid, author_nickname,
                        mix_id, mix_name, has_mix, has_ai, aigc_label_type, aweme_create_time, aweme_type,
                        digg_count, comment_count, share_count, collect_count,
-                       status, collected_by, terminal_code, search_keyword, collected_at, source_url)
-                    VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?, 'pending', ?, ?, ?, NOW(3), ?)
+                       status, collected_by, terminal_code, search_keyword, keyword_hit, collected_at, source_url)
+                    VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?, 'pending', ?, ?, ?, ?, NOW(3), ?)
                     """, awemeId, url, trim(title, 512), trim(cover, 1024), secUid,
                     trim(nickname, 128), j.mixId(), j.mixName(), j.hasMix() ? 1 : 0, j.hasAi() ? 1 : 0,
                     j.aigcLabelType(),
                     sqlTime(item.get("create_time")), intOrNull(item.get("aweme_type")),
                     digg, comment, share, collect, collector, terminalCode,
-                    trim(searchKeyword, 128), trim(sourceUrl, 512));
+                    trim(searchKeyword, 128), kwHit, trim(sourceUrl, 512));
             if (rows > 0) {
                 inserted++;
                 upsertAuthor(author, secUid, collector, terminalCode, j);
@@ -213,10 +281,11 @@ public class VideoIngestService {
                         UPDATE videos SET digg_count = ?, comment_count = ?, share_count = ?,
                                collect_count = ?, title = COALESCE(?, title),
                                mix_id = COALESCE(?, mix_id), mix_name = COALESCE(?, mix_name),
-                               has_mix = GREATEST(has_mix, ?), has_ai = GREATEST(has_ai, ?)
+                               has_mix = GREATEST(has_mix, ?), has_ai = GREATEST(has_ai, ?),
+                               keyword_hit = COALESCE(?, keyword_hit)
                         WHERE aweme_id = ?
                         """, digg, comment, share, collect, trim(title, 512),
-                        j.mixId(), j.mixName(), j.hasMix() ? 1 : 0, j.hasAi() ? 1 : 0, awemeId);
+                        j.mixId(), j.mixName(), j.hasMix() ? 1 : 0, j.hasAi() ? 1 : 0, kwHit, awemeId);
             }
         }
         return inserted;
