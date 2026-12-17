@@ -117,9 +117,12 @@ public class VideoIngestService {
         boolean aiSignal = containsAny(all, AI_SIGNAL_KEYWORDS);
         boolean excluded = containsAny(all, EXCLUDE_KEYWORDS);
         hasAi = hasAi || aiSignal;
+        // 图文（aweme_type=68）不是短剧视频，直接过滤
+        Integer awemeType = intOrNull(item.get("aweme_type"));
+        boolean imagePost = awemeType != null && awemeType == 68;
         // 采集口径：只要 AI 生成内容就收，不再要求短剧特征或合集；
-        // 解说、AI 图片、AI 舞蹈这类排除掉，其余交给上传前人工和去重环节。
-        boolean qualified = aiSignal && !excluded && secUid != null;
+        // 解说、AI 图片、AI 舞蹈、图文这类排除掉，其余交给上传前人工和去重环节。
+        boolean qualified = aiSignal && !excluded && secUid != null && !imagePost;
         return new Judgement(hasMix, hasAi, trim(mixId, 64), trim(mixName, 255), aigcType, qualified);
     }
 
