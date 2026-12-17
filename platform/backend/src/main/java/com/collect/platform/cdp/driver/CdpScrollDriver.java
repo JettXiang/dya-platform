@@ -679,6 +679,13 @@ public class CdpScrollDriver {
         String result = props.isHumanClickEnabled()
                 ? humanClickFollow(session)
                 : session.evaluate(FOLLOW_JS, 3000);
+        if (props.isHumanClickEnabled()
+                && ("unconfirmed".equals(result) || "notfound".equals(result) || "error".equals(result))) {
+            // 关注按钮容器高度为 0，坐标定位不稳；拟人点击未确认时退回 JS 点击兜底
+            result = session.evaluate(FOLLOW_JS, 3000);
+            log.info("[interact] {}:{} 关注 拟人点击未确认，退回 JS 点击 -> {} (aweme={})",
+                    terminalCode, slot, result, awemeId);
+        }
         if ("ok".equals(result)) {
             interacted.add(key);
             session.markInteraction(awemeId, "follow", slot);
@@ -749,18 +756,22 @@ public class CdpScrollDriver {
         return "unconfirmed";
     }
 
-    /** 取元素中心坐标与 data-e2e-state，返回 "x,y,state"；元素不可见返回空串。 */
+    /** 取视口内可见的元素中心坐标与 data-e2e-state，返回 "x,y,state"；没有可见元素返回空串。 */
     private static String rectInfoJs(String dataE2e) {
-        return "(()=>{try{var d=document.querySelector('[data-e2e=\"" + dataE2e + "\"]');"
-                + "if(!d)return '';var r=d.getBoundingClientRect();"
-                + "if(r.width<=0||r.height<=0)return '';"
-                + "return (r.x+r.width/2)+','+(r.y+r.height/2)+','+(d.getAttribute('data-e2e-state')||'');"
-                + "}catch(e){return ''}})()";
+        return "(()=>{try{var ds=document.querySelectorAll('[data-e2e=\"" + dataE2e + "\"]');"
+                + "for(var i=0;i<ds.length;i++){var d=ds[i];var r=d.getBoundingClientRect();"
+                + "if(r.width<=0||r.height<=0)continue;"
+                + "if(r.y<0||r.y>=innerHeight)continue;"
+                + "return (r.x+r.width/2)+','+(r.y+r.height/2)+','+(d.getAttribute('data-e2e-state')||'');}"
+                + "return '';}catch(e){return ''}})()";
     }
 
     private static String stateJs(String dataE2e) {
-        return "(()=>{try{var d=document.querySelector('[data-e2e=\"" + dataE2e + "\"]');"
-                + "return d?(d.getAttribute('data-e2e-state')||''):'';}catch(e){return ''}})()";
+        return "(()=>{try{var ds=document.querySelectorAll('[data-e2e=\"" + dataE2e + "\"]');"
+                + "for(var i=0;i<ds.length;i++){var d=ds[i];var r=d.getBoundingClientRect();"
+                + "if(r.width<=0||r.height<=0||r.y<0||r.y>=innerHeight)continue;"
+                + "return d.getAttribute('data-e2e-state')||'';}"
+                + "return '';}catch(e){return ''}})()";
     }
 
     /**
@@ -795,14 +806,19 @@ public class CdpScrollDriver {
         return "unconfirmed";
     }
 
-    /** 关注按钮定位：返回 "x,y,no-follow"；已关注返回 "0,0,done"；找不到返回空串。 */
+    /**
+     * 关注按钮定位：返回 "x,y,no-follow"；已关注返回 "0,0,done"；找不到返回空串。
+     * feed-follow-icon 容器本身高度为 0（图标绝对定位），坐标取内部 svg/子元素的 rect。
+     */
     private static final String FOLLOW_RECT_JS = """
             (()=>{try{
               var icons=document.querySelectorAll('[data-e2e="feed-follow-icon"]');
               for(var k=0;k<icons.length;k++){
-                var ir=icons[k].getBoundingClientRect();
-                if(ir.width<=0)continue;
-                var it=(icons[k].innerText||'').trim();
+                var el=icons[k];
+                var target=el.querySelector('svg')||el.firstElementChild||el;
+                var ir=target.getBoundingClientRect();
+                if(ir.width<=0||ir.height<=0||ir.y<0||ir.y>=innerHeight)continue;
+                var it=(el.innerText||'').trim();
                 if(it.indexOf('已关注')>=0)return '0,0,done';
                 return (ir.x+ir.width/2)+','+(ir.y+ir.height/2)+',no-follow'
               }
@@ -812,7 +828,7 @@ public class CdpScrollDriver {
                 if(t.indexOf('已关注')>=0)return '0,0,done';
                 if(t==='关注'){
                   var r=bs[i].getBoundingClientRect();
-                  if(r.width<=0)continue;
+                  if(r.width<=0||r.height<=0||r.y<0||r.y>=innerHeight)continue;
                   return (r.x+r.width/2)+','+(r.y+r.height/2)+',no-follow'
                 }
               }
@@ -820,13 +836,21 @@ public class CdpScrollDriver {
             }catch(e){return ''}})()
             """;
 
-    /** 关注状态：任一关注入口显示「已关注」即 done。 */
+    /** 关注状态：视口内可见的关注入口显示「已关注」即 done。 */
     private static final String FOLLOW_STATE_JS = """
             (()=>{try{
               var icons=document.querySelectorAll('[data-e2e="feed-follow-icon"]');
-              for(var k=0;k<icons.length;k++){if((icons[k].innerText||'').indexOf('已关注')>=0)return 'done'}
+              for(var k=0;k<icons.length;k++){
+                var ir=icons[k].getBoundingClientRect();
+                if(ir.width<=0||ir.y<0||ir.y>=innerHeight)continue;
+                if((icons[k].innerText||'').indexOf('已关注')>=0)return 'done'
+              }
               var bs=document.querySelectorAll('button');
-              for(var i=0;i<bs.length;i++){if((bs[i].innerText||'').trim().indexOf('已关注')>=0)return 'done'}
+              for(var i=0;i<bs.length;i++){
+                var r=bs[i].getBoundingClientRect();
+                if(r.width<=0||r.y<0||r.y>=innerHeight)continue;
+                if((bs[i].innerText||'').trim().indexOf('已关注')>=0)return 'done'
+              }
               return 'no'
             }catch(e){return ''}})()
             """;
