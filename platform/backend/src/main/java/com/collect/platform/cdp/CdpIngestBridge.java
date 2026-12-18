@@ -22,6 +22,7 @@ class CdpIngestBridge {
     private final ObjectMapper mapper;
     private final String collector;
     private final String terminalCode;
+    private final String slot;
     private final Map<String, String> pendingResponses = new ConcurrentHashMap<>();
 
     private volatile String activeKeyword;
@@ -33,11 +34,13 @@ class CdpIngestBridge {
     /** 最近一次真正入库的时间：告警巡检用它判断「长时间无入库」。 */
     private volatile long lastIngestAt;
 
-    CdpIngestBridge(VideoIngestService ingest, ObjectMapper mapper, String collector, String terminalCode) {
+    CdpIngestBridge(VideoIngestService ingest, ObjectMapper mapper, String collector, String terminalCode,
+                    String slot) {
         this.ingest = ingest;
         this.mapper = mapper;
         this.collector = collector;
         this.terminalCode = terminalCode;
+        this.slot = slot;
     }
 
     void responseReceived(String requestId, String url) {
@@ -186,7 +189,7 @@ class CdpIngestBridge {
         }
         int inserted;
         try {
-            inserted = ingest.save(qualified, collector, url, terminalCode, activeKeyword);
+            inserted = ingest.save(qualified, collector, url, terminalCode, activeKeyword, slot);
         } catch (Exception ex) {
             emit.accept(Map.of("type", "error", "message", "入库失败：" + ex.getMessage()));
             return;

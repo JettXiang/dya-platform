@@ -31,6 +31,11 @@ public class CdpScrollDriver {
 
     public enum State { IDLE, RUNNING, WATCHING, RESTING, PAUSED_BLOCKED, PAUSED_OFFLINE, STOPPED }
 
+    /** 驱动状态事件回调（state, reason, keyword）；写库失败不影响驱动。 */
+    public interface DriverEventSink {
+        void record(String state, String reason, String keyword);
+    }
+
     private static final Logger log = LoggerFactory.getLogger(CdpScrollDriver.class);
 
     private static final List<String> CHANNELS = List.of("全部", "二次元", "小剧场", "影视");
@@ -44,6 +49,7 @@ public class CdpScrollDriver {
     private final SearchKeywordService keywords;
     /** 每次 tick 取当前会话；内部会在通道断开时尝试重建，失败返回 null。 */
     private final Supplier<CdpSession> sessionSupplier;
+    private final DriverEventSink eventSink;
     private final ScheduledExecutorService scheduler;
 
     private volatile State state = State.IDLE;
@@ -78,13 +84,14 @@ public class CdpScrollDriver {
 
     public CdpScrollDriver(String terminalCode, String slot, String collectorCode,
                            CdpDriverProperties props, SearchKeywordService keywords,
-                           Supplier<CdpSession> sessionSupplier) {
+                           Supplier<CdpSession> sessionSupplier, DriverEventSink eventSink) {
         this.terminalCode = terminalCode;
         this.slot = slot;
         this.collectorCode = collectorCode;
         this.props = props;
         this.keywords = keywords;
         this.sessionSupplier = sessionSupplier;
+        this.eventSink = eventSink;
         this.scheduler = Executors.newSingleThreadScheduledExecutor(r -> {
             Thread t = new Thread(r, "cdp-driver-" + terminalCode + "-" + slot);
             t.setDaemon(true);
@@ -146,6 +153,7 @@ public class CdpScrollDriver {
         offlineFails = 0;
         delayMs = (int) baseDelay();
         lastKeywordAt = System.currentTimeMillis();
+        recordEvent("启动");
         pushState(session);
         ensureChain();
         log.info("{}:{} 驱动启动（{}）", terminalCode, slot, keyword.isEmpty() ? "精选" : "关键词 " + keyword);
@@ -161,6 +169,7 @@ public class CdpScrollDriver {
         message = reason == null || reason.isBlank() ? "已停止" : reason;
         lastKeywordAt = System.currentTimeMillis();
         screens = 0;
+        recordEvent(message);
         CdpSession session = safeSession();
         if (session != null) {
             pushState(session);
@@ -177,6 +186,7 @@ public class CdpScrollDriver {
         closed = true;
         scheduler.shutdownNow();
         state = State.IDLE;
+        recordEvent("关闭");
     }
 
     /** 定时采集窗口结束：手动模式复位成自动，第二天到点仍能自动开跑。 */
@@ -271,6 +281,7 @@ public class CdpScrollDriver {
             if (state != State.PAUSED_OFFLINE) {
                 state = State.PAUSED_OFFLINE;
                 message = "采集通道断开，正在自动重连（第 " + offlineFails + " 次）";
+                recordEvent("通道断开");
             }
             pushState(safeSession());
             return offlineDelay();
@@ -280,6 +291,7 @@ public class CdpScrollDriver {
             message = "通道已恢复，继续下滑";
             offlineFails = 0;
             lastProgressAt = System.currentTimeMillis();
+            recordEvent("通道恢复");
             pushState(session);
         }
 
@@ -293,6 +305,7 @@ public class CdpScrollDriver {
                 message = blockedBy502
                         ? "抖音搜索网关 502（被限流），已暂停下滑；恢复后自动继续"
                         : "页面出现验证码或访问频率限制，已暂停下滑；恢复后自动继续";
+                recordEvent(blockedBy502 ? "502" : "验证码/限流");
                 pushState(session);
                 log.info("{}:{} {}，暂停", terminalCode, slot, blockedBy502 ? "搜索页 502" : "命中验证码/频率限制");
             }
@@ -303,6 +316,7 @@ public class CdpScrollDriver {
                 blockedBy502 = false;
                 lastProgressAt = System.currentTimeMillis();
                 delayMs = (int) baseDelay();
+                recordEvent("限制解除");
                 pushState(session);
                 log.info("{}:{} 验证/限制已解除，恢复", terminalCode, slot);
                 return jitteredDelay();
@@ -449,6 +463,7 @@ public class CdpScrollDriver {
             message = blockedBy502
                     ? "抖音搜索网关 502（被限流），已停止下滑；恢复后自动继续"
                     : "搜索被限流（过于频繁），已停止下滑，限制解除后自动继续";
+            recordEvent(blockedBy502 ? "502" : "搜索限流");
             pushState(session);
             log.info("{}:{} 下滑到底发现{}，暂停", terminalCode, slot, blockedBy502 ? "搜索页 502" : "搜索被限流");
             return;
@@ -472,6 +487,7 @@ public class CdpScrollDriver {
         restUntil = System.currentTimeMillis() + rest;
         state = State.RESTING;
         message = reason + "，休息 " + Math.round(rest / 1000.0) + " 秒后换词";
+        recordEvent(reason + "，换词 " + next);
         pushState(session);
         log.info("{}:{} {}，休息 {} 秒后换词：{}", terminalCode, slot, reason, Math.round(rest / 1000.0), next);
     }
@@ -487,6 +503,7 @@ public class CdpScrollDriver {
         if (next == null || next.isEmpty()) {
             state = State.STOPPED;
             message = "词库暂无可用词，已停止";
+            recordEvent("词库暂无可用词");
             pushState(session);
             return;
         }
@@ -497,6 +514,7 @@ public class CdpScrollDriver {
         startedAt = System.currentTimeMillis();
         state = State.RUNNING;
         message = "休息结束，开始搜索：" + next;
+        recordEvent("休息结束，换词：" + next);
         pushState(session);
         log.info("{}:{} 休息结束，换词：{}", terminalCode, slot, next);
     }
@@ -538,6 +556,7 @@ public class CdpScrollDriver {
         }
         state = State.WATCHING;
         message = "养号模式：点进视频观看";
+        recordEvent("养号观看 " + clickedAwemeId);
         pushState(session);
         log.info("{}:{} 养号点开视频 {}", terminalCode, slot, clickedAwemeId);
 
@@ -641,6 +660,7 @@ public class CdpScrollDriver {
         if (!closed && isActive()) {
             state = State.RUNNING;
             message = "观看结束，继续下滑：" + keyword;
+            recordEvent("观看结束");
             pushState(session);
         }
     }
@@ -1071,6 +1091,7 @@ public class CdpScrollDriver {
             lastKeywordAt = System.currentTimeMillis();
             lastSwitchAt = System.currentTimeMillis();
             message = "停止下滑 " + (props.getAutoSearchIdleMs() / 60000) + " 分钟没有搜索操作，自动取词续跑：" + word;
+            recordEvent("自动续跑：" + word);
             pushState(session);
             log.info("{}:{} {}", terminalCode, slot, message);
             return Math.max(300, delayMs);
@@ -1111,6 +1132,18 @@ public class CdpScrollDriver {
                         + "return /502 Bad Gateway|kngx/i.test(t)?'y':'n'}catch(e){return 'n'}})()",
                 3000);
         return "y".equals(result);
+    }
+
+    /** 记录状态事件（写库失败不影响驱动）。 */
+    private void recordEvent(String reason) {
+        if (eventSink == null) {
+            return;
+        }
+        try {
+            eventSink.record(state.name(), reason, keyword);
+        } catch (Exception ex) {
+            log.debug("驱动事件回调失败: {}", ex.getMessage());
+        }
     }
 
     private void pushState(CdpSession session) {

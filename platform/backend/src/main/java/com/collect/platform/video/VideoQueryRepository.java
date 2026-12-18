@@ -27,7 +27,8 @@ public class VideoQueryRepository {
         return jdbc.queryForList("""
                 SELECT id, aweme_id, url, title, cover_url, author_sec_uid, author_nickname,
                        digg_count, comment_count, share_count, collect_count, status,
-                       collected_by, terminal_code, collected_at, uploaded_at, upload_note
+                       collected_by, terminal_code, collected_at, uploaded_at, upload_note,
+                       search_keyword, keyword_hit
                 FROM videos
                 """ + where + " ORDER BY id DESC LIMIT ? OFFSET ?", pageArgs);
     }

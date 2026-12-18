@@ -243,6 +243,13 @@ onUnmounted(() => timer && clearInterval(timer))
         <el-table-column label="终端" width="96">
           <template #default="{ row }">{{ row.terminal_code || '—' }}</template>
         </el-table-column>
+        <el-table-column label="关键词命中" width="96">
+          <template #default="{ row }">
+            <el-tag v-if="row.keyword_hit == 1" type="success" effect="light" round size="small">是</el-tag>
+            <el-tag v-else-if="row.keyword_hit == 0" type="danger" effect="light" round size="small">否</el-tag>
+            <span v-else>—</span>
+          </template>
+        </el-table-column>
         <el-table-column label="采集时间" width="160">
           <template #default="{ row }">{{ dt(row.collected_at) }}</template>
         </el-table-column>

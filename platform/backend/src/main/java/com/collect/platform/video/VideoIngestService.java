@@ -217,23 +217,29 @@ public class VideoIngestService {
 
     @Transactional
     public int save(List<Map<String, Object>> items, String collector, String sourceUrl) {
-        return doSave(items, collector, sourceUrl, null, null);
+        return doSave(items, collector, sourceUrl, null, null, null);
     }
 
     @Transactional
     public int save(List<Map<String, Object>> items, String collector, String sourceUrl, String terminalCode) {
-        return doSave(items, collector, sourceUrl, terminalCode, null);
+        return doSave(items, collector, sourceUrl, terminalCode, null, null);
     }
 
     @Transactional
     public int save(List<Map<String, Object>> items, String collector, String sourceUrl, String terminalCode,
                     String searchKeyword) {
-        return doSave(items, collector, sourceUrl, terminalCode, searchKeyword);
+        return doSave(items, collector, sourceUrl, terminalCode, searchKeyword, null);
+    }
+
+    @Transactional
+    public int save(List<Map<String, Object>> items, String collector, String sourceUrl, String terminalCode,
+                    String searchKeyword, String slot) {
+        return doSave(items, collector, sourceUrl, terminalCode, searchKeyword, slot);
     }
 
     /** 同一批响应在一个事务里落库：视频与达人档案要么一起成功，要么一起回滚。 */
     private int doSave(List<Map<String, Object>> items, String collector, String sourceUrl, String terminalCode,
-                       String searchKeyword) {
+                       String searchKeyword, String slot) {
         if (items == null || items.isEmpty()) {
             return 0;
         }
@@ -265,13 +271,13 @@ public class VideoIngestService {
                       (aweme_id, url, title, cover_url, author_sec_uid, author_nickname,
                        mix_id, mix_name, has_mix, has_ai, aigc_label_type, aweme_create_time, aweme_type,
                        digg_count, comment_count, share_count, collect_count,
-                       status, collected_by, terminal_code, search_keyword, keyword_hit, collected_at, source_url)
-                    VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?, 'pending', ?, ?, ?, ?, NOW(3), ?)
+                       status, collected_by, terminal_code, slot, search_keyword, keyword_hit, collected_at, source_url)
+                    VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?, 'pending', ?, ?, ?, ?, ?, NOW(3), ?)
                     """, awemeId, url, trim(title, 512), trim(cover, 1024), secUid,
                     trim(nickname, 128), j.mixId(), j.mixName(), j.hasMix() ? 1 : 0, j.hasAi() ? 1 : 0,
                     j.aigcLabelType(),
                     sqlTime(item.get("create_time")), intOrNull(item.get("aweme_type")),
-                    digg, comment, share, collect, collector, terminalCode,
+                    digg, comment, share, collect, collector, terminalCode, trim(slot, 16),
                     trim(searchKeyword, 128), kwHit, trim(sourceUrl, 512));
             if (rows > 0) {
                 inserted++;
@@ -282,10 +288,11 @@ public class VideoIngestService {
                                collect_count = ?, title = COALESCE(?, title),
                                mix_id = COALESCE(?, mix_id), mix_name = COALESCE(?, mix_name),
                                has_mix = GREATEST(has_mix, ?), has_ai = GREATEST(has_ai, ?),
-                               keyword_hit = COALESCE(?, keyword_hit)
+                               keyword_hit = COALESCE(?, keyword_hit), slot = COALESCE(slot, ?)
                         WHERE aweme_id = ?
                         """, digg, comment, share, collect, trim(title, 512),
-                        j.mixId(), j.mixName(), j.hasMix() ? 1 : 0, j.hasAi() ? 1 : 0, kwHit, awemeId);
+                        j.mixId(), j.mixName(), j.hasMix() ? 1 : 0, j.hasAi() ? 1 : 0, kwHit,
+                        trim(slot, 16), awemeId);
             }
         }
         return inserted;

@@ -42,6 +42,7 @@ public class CdpWebSocketHandler extends TextWebSocketHandler {
     private final ObjectMapper mapper;
     private final CdpDriverProperties driverProps;
     private final SearchKeywordService keywords;
+    private final CdpDriverEventRepository driverEvents;
     /** 前端连接 → 采集会话，只用于转发前端消息。 */
     private final Map<String, CdpSession> sessions = new ConcurrentHashMap<>();
     /** 终端:槽位 → 常驻采集会话。前端切页/重连都复用它，采集状态不归零。 */
@@ -54,13 +55,15 @@ public class CdpWebSocketHandler extends TextWebSocketHandler {
 
     public CdpWebSocketHandler(CdpClient cdpClient, CdpTerminalStore terminals,
                                VideoIngestService ingest, ObjectMapper mapper,
-                               CdpDriverProperties driverProps, SearchKeywordService keywords) {
+                               CdpDriverProperties driverProps, SearchKeywordService keywords,
+                               CdpDriverEventRepository driverEvents) {
         this.cdpClient = cdpClient;
         this.terminals = terminals;
         this.ingest = ingest;
         this.mapper = mapper;
         this.driverProps = driverProps;
         this.keywords = keywords;
+        this.driverEvents = driverEvents;
         reaper.scheduleWithFixedDelay(this::reapIdleSlots, 60, 60, TimeUnit.SECONDS);
     }
 
@@ -106,7 +109,7 @@ public class CdpWebSocketHandler extends TextWebSocketHandler {
                     }
                     String pageWs = client.ensureDouyinPage(entryUrlFor(slot), slot);
                     CdpSession created = new CdpSession(pageWs, ownerOf(terminal, collector),
-                            terminalId, ingest, mapper, payload -> { });
+                            terminalId, slot, ingest, mapper, payload -> { });
                     created.connect();
                     // 先摘掉出口：前端还没挂上，不需要推帧
                     created.detach();
@@ -217,7 +220,14 @@ public class CdpWebSocketHandler extends TextWebSocketHandler {
         synchronized (rt) {
             if (rt.driver == null) {
                 rt.driver = new CdpScrollDriver(terminalId, slot, collector, driverProps, keywords,
-                        () -> ensureDriverSession(rt, terminalId, slot));
+                        () -> ensureDriverSession(rt, terminalId, slot),
+                        (state, reason, keyword) -> {
+                            try {
+                                driverEvents.record(terminalId, slot, state, reason, keyword);
+                            } catch (Exception ex) {
+                                log.debug("写驱动事件失败: {}", ex.getMessage());
+                            }
+                        });
             }
             return rt.driver;
         }
@@ -297,7 +307,7 @@ public class CdpWebSocketHandler extends TextWebSocketHandler {
                 CdpClient client = terminals.clientFor(terminal);
                 String pageWs = client.ensureDouyinPage(entryUrlFor(slot), slot);
                 CdpSession created = new CdpSession(pageWs, ownerOf(terminal, rt.collector),
-                        terminalId, ingest, mapper, payload -> { });
+                        terminalId, slot, ingest, mapper, payload -> { });
                 created.connect();
                 created.detach();
                 bindDeadCallback(rt, created);

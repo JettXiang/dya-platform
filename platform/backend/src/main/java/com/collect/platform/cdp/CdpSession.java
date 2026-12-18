@@ -92,12 +92,12 @@ public class CdpSession implements AutoCloseable {
             new java.util.concurrent.atomic.AtomicInteger();
     private int shotTimeouts;
 
-    public CdpSession(String pageWsUrl, String collector, String terminalCode,
+    public CdpSession(String pageWsUrl, String collector, String terminalCode, String slot,
                       VideoIngestService ingest, ObjectMapper mapper, Consumer<String> sink) {
         this.pageWsUrl = pageWsUrl;
         this.terminalCode = terminalCode;
         this.mapper = mapper;
-        this.ingestBridge = new CdpIngestBridge(ingest, mapper, collector, terminalCode);
+        this.ingestBridge = new CdpIngestBridge(ingest, mapper, collector, terminalCode, slot);
         this.sink = sink;
         this.attached = sink != null;
     }

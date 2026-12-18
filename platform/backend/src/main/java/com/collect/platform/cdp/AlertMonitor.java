@@ -92,7 +92,8 @@ public class AlertMonitor {
                     // 直接用驱动当前文案：验证码 / 搜索过于频繁 / 网关 502 都要能区分
                     String driverMsg = String.valueOf(row.getOrDefault("message", "已暂停下滑"));
                     raise("captcha", terminal, slot, "采集受限暂停",
-                            "槽位 " + slot + "：" + driverMsg + "（恢复后会自动继续，必要时到采集画面人工确认）");
+                            "终端 " + terminal + " 槽位 " + slot + "：" + driverMsg
+                                    + "（恢复后会自动继续，必要时到采集画面人工确认）");
                 } else {
                     clearActive("captcha", terminal, slot);
                 }
@@ -101,7 +102,7 @@ public class AlertMonitor {
                     long since = driverOfflineSince.computeIfAbsent(key, k -> now);
                     if (now - since >= DRIVER_OFFLINE_MS) {
                         raise("driver_offline", terminal, slot, "采集通道离线",
-                                "槽位 " + slot + " 采集通道断开超过 10 分钟，驱动正在自动重连，"
+                                "终端 " + terminal + " 槽位 " + slot + " 采集通道断开超过 10 分钟，驱动正在自动重连，"
                                         + "请确认那台电脑的采集浏览器是否正常。");
                     }
                 } else {
@@ -115,7 +116,7 @@ public class AlertMonitor {
                     long since = Math.max(startedAt, lastIngest);
                     if (since > 0 && now - since >= NO_INGEST_MS) {
                         raise("no_ingest", terminal, slot, "长时间无入库",
-                                "槽位 " + slot + " 已连续 30 分钟没有新作品入库，"
+                                "终端 " + terminal + " 槽位 " + slot + " 已连续 30 分钟没有新作品入库，"
                                         + "请检查页面是否被风控或网络异常。");
                     } else {
                         clearActive("no_ingest", terminal, slot);
