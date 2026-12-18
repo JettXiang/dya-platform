@@ -7,6 +7,8 @@ import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
 
+import java.time.LocalDate;
+import java.time.ZoneId;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -58,10 +60,17 @@ public class AlertMonitor {
     @Scheduled(fixedDelay = 300_000L, initialDelay = 60_000L)
     public void probeTerminals() {
         try {
+            LocalDate today = LocalDate.now(ZoneId.of("Asia/Shanghai"));
             for (Map<String, Object> terminal : terminals.list()) {
                 String code = String.valueOf(terminal.get("code"));
                 boolean online = Boolean.TRUE.equals(terminals.probe(terminal).get("online"));
                 if (online) {
+                    terminalOfflineSince.remove(code);
+                    clearActive("terminal_offline", code, null);
+                    continue;
+                }
+                // 排班联动：只有 owner 当天明确排了在岗（work）才报离线；请假、休假、未排班都不报
+                if (!isScheduledWork(terminal.get("owner_code"), today)) {
                     terminalOfflineSince.remove(code);
                     clearActive("terminal_offline", code, null);
                     continue;
@@ -74,6 +83,26 @@ public class AlertMonitor {
             }
         } catch (Exception ex) {
             log.warn("终端在线巡检失败: {}", ex.getMessage());
+        }
+    }
+
+    /** owner 当天排班是否明确为在岗；未排班、请假、休假、查不到账号都算不在岗。 */
+    private boolean isScheduledWork(Object ownerCode, LocalDate today) {
+        if (ownerCode == null || String.valueOf(ownerCode).isBlank()) {
+            return false;
+        }
+        try {
+            List<String> rows = jdbc.queryForList("""
+                    SELECT s.status FROM schedules s
+                    JOIN accounts a ON a.id = s.account_id
+                    JOIN users u ON u.id = a.user_id
+                    WHERE u.code = ? AND s.`date` = ?
+                    """, String.class, String.valueOf(ownerCode), today);
+            return !rows.isEmpty() && "work".equals(rows.get(0));
+        } catch (Exception ex) {
+            // 排班查询失败时按在岗处理，避免真实离线被静默吞掉
+            log.debug("查询排班失败，按在岗处理: {}", ex.getMessage());
+            return true;
         }
     }
 

@@ -12,6 +12,7 @@ import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyString;
@@ -19,9 +20,10 @@ import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
-/** 告警文案带终端名：captcha / 通道离线 / 长时间无入库 三条。 */
+/** 告警文案带终端名：captcha / 通道离线 / 长时间无入库；以及终端离线按排班放行/跳过。 */
 class AlertMonitorTest {
 
     private AlertMonitor monitor(CdpWebSocketHandler handler, NotificationRepository notifications) {
@@ -87,5 +89,49 @@ class AlertMonitorTest {
         m.checkDrivers();
         String body = captureAlertBody(notifications, "采集通道离线");
         assertTrue(body.contains("终端 PC-XJH 槽位 search"), body);
+    }
+
+    /** 终端离线已超过 5 分钟，按排班查询结果决定是否告警。 */
+    private AlertMonitor offlineMonitor(NotificationRepository notifications, List<String> scheduleStatus) throws Exception {
+        CdpTerminalStore terminals = mock(CdpTerminalStore.class);
+        CdpWebSocketHandler handler = mock(CdpWebSocketHandler.class);
+        JdbcTemplate jdbc = mock(JdbcTemplate.class);
+        Map<String, Object> t = new LinkedHashMap<>();
+        t.put("code", "PC-XJH");
+        t.put("owner_code", "INTERN01XJH");
+        when(terminals.list()).thenReturn(List.of(t));
+        when(terminals.probe(t)).thenReturn(Map.of("online", false));
+        when(jdbc.queryForList(anyString(), eq(String.class), any(), any())).thenReturn(scheduleStatus);
+        AlertMonitor m = new AlertMonitor(terminals, handler, notifications, jdbc);
+        Field f = AlertMonitor.class.getDeclaredField("terminalOfflineSince");
+        f.setAccessible(true);
+        @SuppressWarnings("unchecked")
+        Map<String, Long> since = (Map<String, Long>) f.get(m);
+        since.put("PC-XJH", System.currentTimeMillis() - 6 * 60_000L);
+        return m;
+    }
+
+    @Test
+    void terminalOfflineRaisedWhenOwnerScheduledWork() throws Exception {
+        NotificationRepository notifications = mock(NotificationRepository.class);
+        offlineMonitor(notifications, List.of("work")).probeTerminals();
+        String body = captureAlertBody(notifications, "终端离线");
+        assertTrue(body.contains("PC-XJH"), body);
+    }
+
+    @Test
+    void terminalOfflineSkippedWhenOwnerOnLeaveOrVacation() throws Exception {
+        for (String status : List.of("leave", "vacation")) {
+            NotificationRepository notifications = mock(NotificationRepository.class);
+            offlineMonitor(notifications, List.of(status)).probeTerminals();
+            verifyNoInteractions(notifications);
+        }
+    }
+
+    @Test
+    void terminalOfflineSkippedWhenOwnerNotScheduled() throws Exception {
+        NotificationRepository notifications = mock(NotificationRepository.class);
+        offlineMonitor(notifications, List.of()).probeTerminals();
+        verifyNoInteractions(notifications);
     }
 }

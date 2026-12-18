@@ -263,6 +263,21 @@ export const api = {
   readNotification(id) {
     return request('/api/v1/notifications/' + id + '/read', { method: 'POST' })
   },
+  readAllNotifications() {
+    return request('/api/v1/notifications/read-all', { method: 'POST' })
+  },
+  readNotifications(ids) {
+    return request('/api/v1/notifications/read-batch', { method: 'POST', body: JSON.stringify({ ids }) })
+  },
+  deleteNotification(id) {
+    return request('/api/v1/notifications/' + id, { method: 'DELETE' })
+  },
+  deleteNotifications(ids) {
+    return request('/api/v1/notifications/delete-batch', { method: 'POST', body: JSON.stringify({ ids }) })
+  },
+  deleteAllNotifications() {
+    return request('/api/v1/notifications/delete-all', { method: 'POST' })
+  },
   sendNotification(body) {
     return request('/api/v1/notifications', { method: 'POST', body: JSON.stringify(body) })
   },

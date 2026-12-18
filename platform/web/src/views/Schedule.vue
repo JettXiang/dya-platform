@@ -1,5 +1,5 @@
 <script setup>
-import { onMounted, ref, watch } from 'vue'
+import { computed, onMounted, ref, watch } from 'vue'
 import { ElMessage } from 'element-plus'
 import { api } from '../api'
 
@@ -8,6 +8,17 @@ const date = ref(today())
 const rows = ref([])
 const loading = ref(false)
 const saving = ref(false)
+const weekdayNames = ['周日', '周一', '周二', '周三', '周四', '周五', '周六']
+const weekdayLabel = computed(() => {
+  if (!date.value) return ''
+  const d = new Date(date.value + 'T00:00:00')
+  return isNaN(d.getTime()) ? '' : weekdayNames[d.getDay()]
+})
+
+function goToday() {
+  if (date.value === today()) load()
+  else date.value = today()
+}
 
 async function load() {
   loading.value = true
@@ -54,7 +65,9 @@ onMounted(load)
           <div class="card-title">排班</div>
         </div>
         <div class="card-actions">
-          <el-date-picker v-model="date" type="date" value-format="YYYY-MM-DD" style="width: 150px" />
+          <el-date-picker v-model="date" type="date" value-format="YYYY-MM-DD" :clearable="false" style="width: 150px" />
+          <span class="weekday-chip">{{ weekdayLabel }}</span>
+          <el-button @click="goToday">今天</el-button>
           <el-button @click="load">刷新</el-button>
           <el-button type="primary" :loading="saving" @click="saveAll">保存全部</el-button>
         </div>
@@ -78,3 +91,7 @@ onMounted(load)
     </div>
   </div>
 </template>
+
+<style scoped>
+.weekday-chip { font-size: 12px; color: var(--dya-muted); }
+</style>

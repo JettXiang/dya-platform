@@ -1,23 +1,29 @@
 <script setup>
 import { onBeforeUnmount, onMounted, ref } from 'vue'
-import { ElMessage } from 'element-plus'
+import { ElMessage, ElMessageBox } from 'element-plus'
 import { api, getToken, getUser } from '../api'
 
 const list = ref([])
 const loading = ref(false)
 const role = getUser().role || ''
 const form = ref({ kind: 'daily', title: '', body: '', targetUserId: null })
+const selectedIds = ref([])
 let controller = new AbortController()
 let retryTimer = null
 let unmounted = false
 
 const unread = () => list.value.filter((n) => !n.read_flag).length
 
+function onSelectionChange(rows) {
+  selectedIds.value = rows.map((r) => r.id)
+}
+
 async function load() {
   loading.value = true
   try {
     const r = await api.notifications()
     list.value = r.data || []
+    selectedIds.value = []
   } catch (e) {
     ElMessage.error(e.message)
   } finally {
@@ -29,6 +35,74 @@ async function markRead(row) {
   try {
     await api.readNotification(row.id)
     row.read_flag = 1
+  } catch (e) {
+    ElMessage.error(e.message)
+  }
+}
+
+async function markAllRead() {
+  try {
+    await api.readAllNotifications()
+    ElMessage.success('已全部标为已读')
+    await load()
+  } catch (e) {
+    ElMessage.error(e.message)
+  }
+}
+
+async function markSelectedRead() {
+  const ids = selectedIds.value
+  if (!ids.length) return
+  try {
+    await api.readNotifications(ids)
+    ElMessage.success('已标为已读 ' + ids.length + ' 条')
+    await load()
+  } catch (e) {
+    ElMessage.error(e.message)
+  }
+}
+
+async function confirmDelete(text) {
+  try {
+    await ElMessageBox.confirm(text, '删除通知', {
+      type: 'warning', confirmButtonText: '删除', cancelButtonText: '取消'
+    })
+    return true
+  } catch (e) {
+    return false
+  }
+}
+
+async function removeOne(row) {
+  if (!(await confirmDelete('删除这条通知？只对你自己隐藏，别人不受影响。'))) return
+  try {
+    await api.deleteNotification(row.id)
+    ElMessage.success('已删除')
+    await load()
+  } catch (e) {
+    ElMessage.error(e.message)
+  }
+}
+
+async function removeSelected() {
+  const ids = selectedIds.value
+  if (!ids.length) return
+  if (!(await confirmDelete(`删除选中的 ${ids.length} 条通知？只对你自己隐藏，别人不受影响。`))) return
+  try {
+    await api.deleteNotifications(ids)
+    ElMessage.success('已删除 ' + ids.length + ' 条')
+    await load()
+  } catch (e) {
+    ElMessage.error(e.message)
+  }
+}
+
+async function removeAll() {
+  if (!(await confirmDelete('删除全部通知？只对你自己隐藏，别人不受影响。'))) return
+  try {
+    await api.deleteAllNotifications()
+    ElMessage.success('已清空')
+    await load()
   } catch (e) {
     ElMessage.error(e.message)
   }
@@ -136,10 +210,16 @@ onBeforeUnmount(() => {
         </div>
         <div class="card-actions">
           <span class="count-chip">未读 {{ unread() }}</span>
+          <span v-if="selectedIds.length" class="count-chip">已选 {{ selectedIds.length }} 条</span>
+          <el-button :disabled="!unread()" @click="markAllRead">全部已读</el-button>
+          <el-button :disabled="!selectedIds.length" @click="markSelectedRead">批量已读</el-button>
+          <el-button type="danger" plain :disabled="!selectedIds.length" @click="removeSelected">批量删除</el-button>
+          <el-button type="danger" plain :disabled="!list.length" @click="removeAll">全部删除</el-button>
           <el-button @click="load">刷新</el-button>
         </div>
       </div>
-      <el-table :data="list" size="small" class="dya-table">
+      <el-table :data="list" size="small" class="dya-table" @selection-change="onSelectionChange">
+        <el-table-column type="selection" width="44" />
         <el-table-column prop="id" label="ID" width="70" />
         <el-table-column prop="kind" label="类型" width="90" />
         <el-table-column prop="title" label="标题" width="260" />
@@ -152,9 +232,10 @@ onBeforeUnmount(() => {
             </el-tag>
           </template>
         </el-table-column>
-        <el-table-column label="操作" width="90">
+        <el-table-column label="操作" width="130">
           <template #default="{ row }">
             <el-button link type="primary" :disabled="!!row.read_flag" @click="markRead(row)">标为已读</el-button>
+            <el-button link type="danger" @click="removeOne(row)">删除</el-button>
           </template>
         </el-table-column>
       </el-table>

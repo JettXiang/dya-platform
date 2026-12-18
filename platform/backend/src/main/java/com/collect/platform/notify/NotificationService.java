@@ -24,6 +24,36 @@ public class NotificationService {
         repo.markRead(id, UserContext.get().getUserId());
     }
 
+    public void readAll() {
+        repo.markAllRead(UserContext.get().getUserId());
+    }
+
+    public void readBatch(List<Long> ids) {
+        long userId = UserContext.get().getUserId();
+        for (Long id : ids) {
+            if (id != null) {
+                repo.markRead(id, userId);
+            }
+        }
+    }
+
+    public void hide(long id) {
+        repo.hide(id, UserContext.get().getUserId());
+    }
+
+    public void hideBatch(List<Long> ids) {
+        long userId = UserContext.get().getUserId();
+        for (Long id : ids) {
+            if (id != null) {
+                repo.hide(id, userId);
+            }
+        }
+    }
+
+    public void hideAll() {
+        repo.hideAll(UserContext.get().getUserId());
+    }
+
     public void create(Map<String, Object> body) {
         UserContext ctx = UserContext.get();
         long target = body.get("targetUserId") == null ? 0 : ((Number) body.get("targetUserId")).longValue();

@@ -634,10 +634,37 @@ async function stopDriver() {
 const alerts = ref([])
 let lastAlertPollAt = 0
 
+/* 横幅 × 关闭：只在本机隐藏（localStorage 记 key + at），
+ * 告警恢复后清掉记录，重新触发（at 变化）会再次显示。 */
+const ALERT_DISMISS_KEY = 'collect_alert_dismissed'
+function loadDismissedAlerts() {
+  try {
+    return JSON.parse(localStorage.getItem(ALERT_DISMISS_KEY) || '{}') || {}
+  } catch (e) {
+    return {}
+  }
+}
+const dismissedAlerts = ref(loadDismissedAlerts())
+const visibleAlerts = computed(() => alerts.value.filter((a) => dismissedAlerts.value[a.key] !== a.at))
+
+function dismissAlert(a) {
+  dismissedAlerts.value = { ...dismissedAlerts.value, [a.key]: a.at }
+  localStorage.setItem(ALERT_DISMISS_KEY, JSON.stringify(dismissedAlerts.value))
+}
+
 async function loadAlerts() {
   try {
     const r = await api.cdpActiveAlerts()
     alerts.value = (r && r.data) || []
+    const activeKeys = new Set(alerts.value.map((a) => a.key))
+    const kept = {}
+    Object.keys(dismissedAlerts.value).forEach((k) => {
+      if (activeKeys.has(k)) kept[k] = dismissedAlerts.value[k]
+    })
+    if (Object.keys(kept).length !== Object.keys(dismissedAlerts.value).length) {
+      dismissedAlerts.value = kept
+      localStorage.setItem(ALERT_DISMISS_KEY, JSON.stringify(kept))
+    }
   } catch (e) {
     /* 告警接口异常不影响采集 */
   }
@@ -1014,11 +1041,12 @@ const lastLogin = localStorage.getItem('dya_last_login') || ''
       </div>
     </div>
 
-    <!-- 采集告警：后端巡检发现的问题，恢复后自动消失 -->
-    <div v-if="alerts.length" class="alert-bar">
-      <div v-for="a in alerts" :key="a.key" class="alert-item">
+    <!-- 采集告警：后端巡检发现的问题，恢复后自动消失；× 只在本机隐藏 -->
+    <div v-if="visibleAlerts.length" class="alert-bar">
+      <div v-for="a in visibleAlerts" :key="a.key" class="alert-item">
         <span class="alert-title">{{ a.title }}</span>
         <span class="alert-msg">{{ a.message }}</span>
+        <button class="alert-close" title="本机不再提示这条告警" @click="dismissAlert(a)">×</button>
       </div>
     </div>
 
@@ -1559,7 +1587,19 @@ const lastLogin = localStorage.getItem('dya_last_login') || ''
 }
 .alert-item { display: flex; gap: 10px; font-size: 12px; color: #c0392b; align-items: baseline; }
 .alert-title { font-weight: 600; flex: none; }
-.alert-msg { line-height: 1.6; }
+.alert-msg { line-height: 1.6; flex: 1; }
+.alert-close {
+  flex: none;
+  border: none;
+  background: transparent;
+  color: #c0392b;
+  font-size: 16px;
+  line-height: 1;
+  cursor: pointer;
+  padding: 0 2px;
+  opacity: .65;
+}
+.alert-close:hover { opacity: 1; }
 
 /* 定时采集：顶部总开关 + 宽松配置 */
 .schedule-card { padding: 16px 18px; }
