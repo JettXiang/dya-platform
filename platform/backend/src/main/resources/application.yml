@@ -45,6 +45,9 @@ app:
     code: ${BOOTSTRAP_CODE:INTERN01}
     name: ${BOOTSTRAP_NAME:管理员}
     password: ${BOOTSTRAP_PASSWORD:}
+  schedule:
+    # 能修改排班的账号白名单（逗号分隔，忽略大小写）：向锦灏（INTERN01）+ XJH2（INTERN01XJH2）；也允许在排班页新建账号
+    editors: ${SCHEDULE_EDITORS:INTERN01,INTERN01XJH2}
   audit:
     # G03 P1：必须落在宿主机持久卷（不要用容器临时目录）
     fallback-dir: ${AUDIT_FALLBACK_DIR:./data/audit-fallback}
@@ -59,18 +62,26 @@ app:
       # 下滑循环下沉到后端的总开关
       enabled: ${CDP_DRIVER_ENABLED:true}
       feed-interval-ms: 1800
-      # 搜索页基准间隔：5 秒起步，自适应上限 8 秒，配合抖动避免固定节奏触发风控
-      search-base-interval-ms: 5000
-      search-max-interval-ms: 8000
-      search-max-duration-ms: 300000
-      switch-search-after: 30
+      # 搜索页基准间隔：7 秒起步，自适应上限 12 秒，配合抖动避免固定节奏触发风控
+      search-base-interval-ms: 7000
+      search-max-interval-ms: 12000
+      search-max-duration-ms: 240000
+      switch-search-after: 20
       switch-feed-after: 40
-      switch-cooldown-ms: 300000
+      switch-cooldown-ms: 360000
       no-progress-rotate-ms: 60000
-      # 自动模式换词前休息 3~5 分钟，降低搜索风控（手动模式不受限）
-      search-switch-rest-min-ms: 180000
-      search-switch-rest-max-ms: 300000
-      auto-search-idle-ms: 180000
+      # 自动模式换词前休息 5~8 分钟，降低搜索风控（手动模式不受限）
+      search-switch-rest-min-ms: 300000
+      search-switch-rest-max-ms: 480000
+      auto-search-idle-ms: 240000
+      # 命中 502/验证码/限流后的冷却退避：首次 15 分钟、连续命中翻倍、当天 3 次暂停到次日；恢复后降速 10 分钟
+      block-backoff-start-ms: 900000
+      block-backoff-max-ms: 7200000
+      block-max-per-day: 3
+      block-recover-slow-ms: 600000
+      block-recover-slow-factor: 1.5
+      # 页面内虚拟光标：仅抖音页面显示，跟随鼠标事件移动（纯可视化）
+      virtual-cursor-enabled: true
       idle-stop-ms: 1800000
       blocked-probe-ms: 8000
       offline-backoff-start-ms: 5000
@@ -86,7 +97,7 @@ app:
       night-slowdown-factor: 1.5
       # 养号模式：下滑中点进视频观看（搜索页生效）
       watch-enabled: ${CDP_DRIVER_WATCH_ENABLED:true}
-      click-probability: 0.25
+      click-probability: 0.15
       watch-ratio: 0.85
       min-watch-ms: 8000
       max-watch-ms: 45000
@@ -98,7 +109,7 @@ app:
       like-probability: 0.5
       collect-probability: 0.25
       follow-probability: 0.1
-      daily-interact-limit: 50
+      daily-interact-limit: 20
       # 三连点击走拟人鼠标轨迹（CDP 真实鼠标事件）；关掉退回 JS click
       human-click-enabled: ${CDP_DRIVER_HUMAN_CLICK_ENABLED:true}
       # 抖动强度 0-100（55 ≈ 中档）

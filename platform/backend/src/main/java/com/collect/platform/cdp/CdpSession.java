@@ -1,6 +1,7 @@
 package com.collect.platform.cdp;
 
 import com.collect.platform.cdp.driver.HumanMouse;
+import com.collect.platform.cdp.driver.VirtualCursor;
 import com.collect.platform.video.VideoIngestService;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -169,6 +170,20 @@ public class CdpSession implements AutoCloseable {
             emitState();
         } catch (Exception ex) {
             throw new IllegalStateException("连接页面调试通道失败：" + ex.getMessage(), ex);
+        }
+    }
+
+    /** 页面内虚拟光标：注册新文档注入 + 当前页立即注入（幂等；非抖音页脚本自己跳过）。 */
+    public void installVirtualCursor() {
+        try {
+            send("Page.addScriptToEvaluateOnNewDocument", Map.of("source", VirtualCursor.SCRIPT));
+        } catch (Exception ex) {
+            log.debug("注册虚拟光标脚本失败: {}", ex.getMessage());
+        }
+        try {
+            evaluate(VirtualCursor.SCRIPT, 2500);
+        } catch (Exception ex) {
+            log.debug("注入虚拟光标失败: {}", ex.getMessage());
         }
     }
 

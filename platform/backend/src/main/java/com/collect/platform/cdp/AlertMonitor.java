@@ -1,6 +1,7 @@
 package com.collect.platform.cdp;
 
 import com.collect.platform.notify.NotificationRepository;
+import com.collect.platform.schedule.ScheduleService;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.jdbc.core.JdbcTemplate;
@@ -40,6 +41,7 @@ public class AlertMonitor {
     private final CdpWebSocketHandler handler;
     private final NotificationRepository notifications;
     private final JdbcTemplate jdbc;
+    private final ScheduleService schedules;
 
     private final Map<String, Long> lastSentAt = new ConcurrentHashMap<>();
     private final Map<String, Long> terminalOfflineSince = new ConcurrentHashMap<>();
@@ -49,11 +51,13 @@ public class AlertMonitor {
     private volatile long adminId;
 
     public AlertMonitor(CdpTerminalStore terminals, CdpWebSocketHandler handler,
-                        NotificationRepository notifications, JdbcTemplate jdbc) {
+                        NotificationRepository notifications, JdbcTemplate jdbc,
+                        ScheduleService schedules) {
         this.terminals = terminals;
         this.handler = handler;
         this.notifications = notifications;
         this.jdbc = jdbc;
+        this.schedules = schedules;
     }
 
     /** 终端在线探测有网络开销，5 分钟一次就够。 */
@@ -86,19 +90,13 @@ public class AlertMonitor {
         }
     }
 
-    /** owner 当天排班是否明确为在岗；未排班、请假、休假、查不到账号都算不在岗。 */
+    /** owner 当天有效排班是否明确为在岗（手动优先，其次周规则+节假日推导）；未排班、请假、休假都算不在岗。 */
     private boolean isScheduledWork(Object ownerCode, LocalDate today) {
         if (ownerCode == null || String.valueOf(ownerCode).isBlank()) {
             return false;
         }
         try {
-            List<String> rows = jdbc.queryForList("""
-                    SELECT s.status FROM schedules s
-                    JOIN accounts a ON a.id = s.account_id
-                    JOIN users u ON u.id = a.user_id
-                    WHERE u.code = ? AND s.`date` = ?
-                    """, String.class, String.valueOf(ownerCode), today);
-            return !rows.isEmpty() && "work".equals(rows.get(0));
+            return "work".equals(schedules.effectiveStatusByUserCode(String.valueOf(ownerCode), today));
         } catch (Exception ex) {
             // 排班查询失败时按在岗处理，避免真实离线被静默吞掉
             log.debug("查询排班失败，按在岗处理: {}", ex.getMessage());

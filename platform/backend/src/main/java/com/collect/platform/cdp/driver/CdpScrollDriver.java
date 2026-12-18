@@ -70,6 +70,13 @@ public class CdpScrollDriver {
     private volatile String pendingKeyword = "";
     /** 本次暂停是不是抖音网关 502：502 属于网关级限流，探测间隔要拉长。 */
     private volatile boolean blockedBy502;
+    /** 限流冷却截止时间戳：PAUSED_BLOCKED 期间早于此时只等待不探测页面。 */
+    private volatile long blockedCooldownUntil;
+    /** 当天限流命中次数（按自然日重置，跨多次启动保留）。 */
+    private volatile int blockedCount;
+    private volatile java.time.LocalDate blockedDay;
+    /** 限流解除后的降速截止时间戳。 */
+    private volatile long recoverSlowUntil;
     private volatile boolean closed;
     /** 已互动过的「动作:awemeId」，避免重复点击把点赞取消。 */
     private final java.util.Set<String> interacted = java.util.concurrent.ConcurrentHashMap.newKeySet();
@@ -140,6 +147,8 @@ public class CdpScrollDriver {
         restUntil = 0;
         pendingKeyword = "";
         blockedBy502 = false;
+        blockedCooldownUntil = 0;
+        recoverSlowUntil = 0;
         session.setListening(true);
         prepare(session, word);
         state = State.RUNNING;
@@ -166,6 +175,7 @@ public class CdpScrollDriver {
         restUntil = 0;
         pendingKeyword = "";
         blockedBy502 = false;
+        blockedCooldownUntil = 0;
         message = reason == null || reason.isBlank() ? "已停止" : reason;
         lastKeywordAt = System.currentTimeMillis();
         screens = 0;
@@ -234,7 +244,8 @@ public class CdpScrollDriver {
 
     private long nextDelay() {
         return switch (state) {
-            case PAUSED_BLOCKED -> Math.max(1000, props.getBlockedProbeMs());
+            case PAUSED_BLOCKED -> Math.max(1000,
+                    Math.max(blockedCooldownUntil - System.currentTimeMillis(), props.getBlockedProbeMs()));
             case PAUSED_OFFLINE -> offlineDelay();
             case RESTING -> 5000;
             case STOPPED, IDLE -> 5000;
@@ -295,37 +306,26 @@ public class CdpScrollDriver {
             pushState(session);
         }
 
-        // 验证码 / 频率限制 / 抖音网关 502：命中就先停手，按类型决定探测间隔
+        // 验证码 / 频率限制 / 抖音网关 502：命中先进入冷却退避，冷却结束才探测页面，恢复后降速运行
         boolean urlBlocked = isBlockedUrl(session.getCurrentUrl());
         if (urlBlocked || state == State.PAUSED_BLOCKED) {
+            long now = System.currentTimeMillis();
             if (state != State.PAUSED_BLOCKED) {
-                state = State.PAUSED_BLOCKED;
-                pausedAt = System.currentTimeMillis();
-                blockedBy502 = is502Page(session);
-                message = blockedBy502
-                        ? "抖音搜索网关 502（被限流），已暂停下滑；恢复后自动继续"
-                        : "页面出现验证码或访问频率限制，已暂停下滑；恢复后自动继续";
-                recordEvent(blockedBy502 ? "502" : "验证码/限流");
+                enterBlocked(session, is502Page(session), null);
+                return blockedDelay(now);
+            }
+            if (now < blockedCooldownUntil) {
+                // 冷却期内不探测页面，避免越探越黑
+                message = blockedMessage(now);
                 pushState(session);
-                log.info("{}:{} {}，暂停", terminalCode, slot, blockedBy502 ? "搜索页 502" : "命中验证码/频率限制");
+                return blockedDelay(now);
             }
             if (!urlBlocked && !pageLooksBlocked(session)) {
-                state = State.RUNNING;
-                message = "限制已解除，自动继续下滑";
-                pausedAt = 0;
-                blockedBy502 = false;
-                lastProgressAt = System.currentTimeMillis();
-                delayMs = (int) baseDelay();
-                recordEvent("限制解除");
-                pushState(session);
-                log.info("{}:{} 验证/限制已解除，恢复", terminalCode, slot);
+                recoverFromBlocked(session);
                 return jitteredDelay();
             }
-            // 暂停期间每次 tick 都刷新文案，避免界面上残留「随机休息」这类旧提示
-            message = blockedBy502
-                    ? "抖音搜索网关 502（被限流），已暂停下滑；恢复后自动继续"
-                    : "页面出现验证码或访问频率限制，已暂停下滑；恢复后自动继续";
-            // 502 是网关级限流，探太快只会继续挨打，5 分钟探一次
+            // 冷却结束但页面仍在限制态：按类型继续低频探测（502 五分钟一次）
+            message = blockedMessage(now);
             return Math.max(1000, blockedBy502 ? 300_000L : props.getBlockedProbeMs());
         }
 
@@ -457,15 +457,8 @@ public class CdpScrollDriver {
         }
         // 下滑到底时先确认是不是被限流：搜索过于频繁 / 网关 502 就别再换词，越搜越黑
         if (force && pageLooksBlocked(session)) {
-            state = State.PAUSED_BLOCKED;
-            pausedAt = System.currentTimeMillis();
-            blockedBy502 = is502Page(session);
-            message = blockedBy502
-                    ? "抖音搜索网关 502（被限流），已停止下滑；恢复后自动继续"
-                    : "搜索被限流（过于频繁），已停止下滑，限制解除后自动继续";
-            recordEvent(blockedBy502 ? "502" : "搜索限流");
-            pushState(session);
-            log.info("{}:{} 下滑到底发现{}，暂停", terminalCode, slot, blockedBy502 ? "搜索页 502" : "搜索被限流");
+            boolean by502 = is502Page(session);
+            enterBlocked(session, by502, by502 ? "502" : "搜索限流");
             return;
         }
         String next = keywords.pickForDriver(keyword);
@@ -979,15 +972,100 @@ public class CdpScrollDriver {
             """;
 
 
+    /* ================= 限流退避 ================= */
+
+    /** 命中验证码/限流/502：计次并进入冷却退避，冷却结束后才探测页面。 */
+    private void enterBlocked(CdpSession session, boolean by502, String reason) {
+        state = State.PAUSED_BLOCKED;
+        pausedAt = System.currentTimeMillis();
+        blockedBy502 = by502;
+        java.time.LocalDate today = java.time.LocalDate.now(java.time.ZoneId.of("Asia/Shanghai"));
+        if (!today.equals(blockedDay)) {
+            blockedDay = today;
+            blockedCount = 0;
+        }
+        blockedCount++;
+        long now = System.currentTimeMillis();
+        long cooldown = blockCooldownMs(blockedCount, props, now);
+        blockedCooldownUntil = now + cooldown;
+        message = blockedMessage(now);
+        recordEvent(reason != null ? reason : (by502 ? "502" : "验证码/限流"));
+        pushState(session);
+        log.info("{}:{} 命中{}，今日第 {} 次，冷却 {} 分钟后探测", terminalCode, slot,
+                by502 ? " 502" : "验证码/限流", blockedCount, Math.round(cooldown / 60_000.0));
+    }
+
+    /** 冷却时长：第 n 次按 2 倍递增，达到每日上限后暂停到次日（多留 0~30 分钟随机余量）。 */
+    static long blockCooldownMs(int blockedCount, CdpDriverProperties props, long now) {
+        if (props.getBlockMaxPerDay() > 0 && blockedCount >= props.getBlockMaxPerDay()) {
+            return msUntilNextDay(now) + ThreadLocalRandom.current().nextLong(0, 30 * 60_000L);
+        }
+        long base = Math.max(60_000L, props.getBlockBackoffStartMs());
+        long max = Math.max(base, props.getBlockBackoffMaxMs());
+        long exp = Math.min(Math.max(0, blockedCount - 1), 6);
+        return Math.min(max, base * (1L << exp));
+    }
+
+    private static long msUntilNextDay(long now) {
+        java.time.ZoneId zone = java.time.ZoneId.of("Asia/Shanghai");
+        java.time.LocalDate today = java.time.Instant.ofEpochMilli(now).atZone(zone).toLocalDate();
+        long nextDay = today.plusDays(1).atStartOfDay(zone).toInstant().toEpochMilli();
+        return Math.max(60_000L, nextDay - now);
+    }
+
+    private long blockedDelay(long now) {
+        return Math.max(1000L, blockedCooldownUntil - now);
+    }
+
+    private String blockedMessage(long now) {
+        String head = blockedBy502 ? "抖音搜索网关 502（被限流）" : "页面出现验证码或访问频率限制";
+        if (now < blockedCooldownUntil) {
+            long left = blockedCooldownUntil - now;
+            String wait = left >= 120_000L ? Math.round(left / 60_000.0) + " 分钟" : Math.max(1, left / 1000) + " 秒";
+            if (props.getBlockMaxPerDay() > 0 && blockedCount >= props.getBlockMaxPerDay()) {
+                return head + "，今日已 " + blockedCount + " 次，暂停到次日（" + wait + "后自动探测）";
+            }
+            return head + "，冷却 " + wait + " 后探测（今日第 " + blockedCount + " 次）";
+        }
+        return head + "，仍在限制中，稍后自动探测";
+    }
+
+    /** 限制解除：恢复下滑，并进入一段降速期，避免马上又被限流。 */
+    private void recoverFromBlocked(CdpSession session) {
+        state = State.RUNNING;
+        pausedAt = 0;
+        blockedBy502 = false;
+        blockedCooldownUntil = 0;
+        lastProgressAt = System.currentTimeMillis();
+        delayMs = (int) baseDelay();
+        long slowMs = Math.max(0, props.getBlockRecoverSlowMs());
+        recoverSlowUntil = slowMs > 0 ? System.currentTimeMillis() + slowMs : 0;
+        message = slowMs > 0
+                ? "限制已解除，降速恢复（前 " + Math.max(1, slowMs / 60_000) + " 分钟间隔 ×" + props.getBlockRecoverSlowFactor() + "）"
+                : "限制已解除，自动继续下滑";
+        recordEvent("限制解除");
+        pushState(session);
+        log.info("{}:{} 限制已解除，恢复{}", terminalCode, slot,
+                slowMs > 0 ? "（降速 " + slowMs / 60_000 + " 分钟）" : "");
+    }
+
     /* ================= 节奏随机化 ================= */
 
-    /** 基准间隔加 ±抖动；夜间再整体放慢。 */
+    /** 基准间隔加 ±抖动；夜间再整体放慢；限流恢复后的降速期内再乘倍率。 */
     private long jitteredDelay() {
         double jitter = Math.max(0, props.getIntervalJitter());
         double factor = 1 + (ThreadLocalRandom.current().nextDouble() * 2 - 1) * jitter;
         long delay = Math.round(Math.max(300, delayMs) * factor);
         if (props.isNightSlowdown() && isNight()) {
             delay = Math.round(delay * Math.max(1, props.getNightSlowdownFactor()));
+        }
+        long slowUntil = recoverSlowUntil;
+        if (slowUntil > 0) {
+            if (System.currentTimeMillis() < slowUntil) {
+                delay = Math.round(delay * Math.max(1.0, props.getBlockRecoverSlowFactor()));
+            } else {
+                recoverSlowUntil = 0;
+            }
         }
         return Math.max(300, delay);
     }
@@ -1068,6 +1146,11 @@ public class CdpScrollDriver {
     /** 搜索停止后 3 分钟没有任何搜索操作，自动取词继续；精选不自动起。手动模式不自动续跑。 */
     private long autoResumeIfIdle() {
         if (!"search".equals(slot) || props.getAutoSearchIdleMs() <= 0 || isManualMode()) {
+            return 30000;
+        }
+        // 当天限流次数已到上限：不自动续跑，等次日冷却结束后再恢复
+        if (props.getBlockMaxPerDay() > 0 && blockedCount >= props.getBlockMaxPerDay()
+                && java.time.LocalDate.now(java.time.ZoneId.of("Asia/Shanghai")).equals(blockedDay)) {
             return 30000;
         }
         if (System.currentTimeMillis() - lastKeywordAt < props.getAutoSearchIdleMs()) {

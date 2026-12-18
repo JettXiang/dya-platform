@@ -287,6 +287,30 @@ export const api = {
   saveSchedule(body) {
     return request('/api/v1/schedules', { method: 'PUT', body: JSON.stringify(body) })
   },
+  deleteSchedule(date, accountCode) {
+    return request('/api/v1/schedules?' + qs({ date, accountCode }), { method: 'DELETE' })
+  },
+  scheduleWeekly() {
+    return request('/api/v1/schedules/weekly')
+  },
+  schedulePermission() {
+    return request('/api/v1/schedules/permission')
+  },
+  saveScheduleWeekly(body) {
+    return request('/api/v1/schedules/weekly', { method: 'PUT', body: JSON.stringify(body) })
+  },
+  deleteScheduleWeekly(accountCode) {
+    return request('/api/v1/schedules/weekly/' + encodeURIComponent(accountCode), { method: 'DELETE' })
+  },
+  scheduleCalendar() {
+    return request('/api/v1/schedules/calendar')
+  },
+  saveScheduleCalendar(body) {
+    return request('/api/v1/schedules/calendar', { method: 'POST', body: JSON.stringify(body) })
+  },
+  deleteScheduleCalendar(date) {
+    return request('/api/v1/schedules/calendar/' + encodeURIComponent(date), { method: 'DELETE' })
+  },
   videos(params) {
     return request('/api/v1/videos?' + qs(params))
   },

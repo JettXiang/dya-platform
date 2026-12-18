@@ -1,13 +1,16 @@
 package com.collect.platform.config;
 
+import com.collect.platform.schedule.ScheduleGuard;
 import com.collect.platform.security.JwtAuthFilter;
 import jakarta.servlet.http.HttpServletResponse;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.http.HttpMethod;
+import org.springframework.security.authorization.AuthorizationDecision;
 import org.springframework.security.config.annotation.web.builders.HttpSecurity;
 import org.springframework.security.config.annotation.web.configuration.EnableWebSecurity;
 import org.springframework.security.config.http.SessionCreationPolicy;
+import org.springframework.security.core.Authentication;
 import org.springframework.security.crypto.bcrypt.BCryptPasswordEncoder;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.security.web.SecurityFilterChain;
@@ -20,9 +23,11 @@ import java.io.IOException;
 public class SecurityConfig {
 
     private final JwtAuthFilter jwtAuthFilter;
+    private final ScheduleGuard scheduleGuard;
 
-    public SecurityConfig(JwtAuthFilter jwtAuthFilter) {
+    public SecurityConfig(JwtAuthFilter jwtAuthFilter, ScheduleGuard scheduleGuard) {
         this.jwtAuthFilter = jwtAuthFilter;
+        this.scheduleGuard = scheduleGuard;
     }
 
     @Bean
@@ -46,6 +51,12 @@ public class SecurityConfig {
                                 "/api/v1/monitor/anomalies").hasAnyRole("ADMIN", "UPLOADER")
                         .requestMatchers("/api/v1/monitor/timeline").authenticated()
                         .requestMatchers(HttpMethod.POST, "/api/v1/notifications").hasRole("ADMIN")
+                        // 排班编辑白名单账号也可新建账号（排班页「新建账号」）；管理员不受影响，其余用户/账号管理仍仅管理员
+                        .requestMatchers(HttpMethod.POST, "/api/v1/users", "/api/v1/accounts")
+                        .access((authentication, context) -> {
+                            Authentication me = authentication.get();
+                            return new AuthorizationDecision(isAdmin(me) || scheduleGuard.isEditor(me));
+                        })
                         .requestMatchers("/api/v1/users/**", "/api/v1/accounts/**").hasRole("ADMIN")
                         .requestMatchers(HttpMethod.POST, "/api/v1/cdp/terminals").hasRole("ADMIN")
                         .requestMatchers(HttpMethod.PUT, "/api/v1/cdp/terminals/**").hasRole("ADMIN")
@@ -72,6 +83,11 @@ public class SecurityConfig {
                                 writeJson(res, HttpServletResponse.SC_FORBIDDEN, "Forbidden", "无权限访问该资源")))
                 .addFilterBefore(jwtAuthFilter, UsernamePasswordAuthenticationFilter.class);
         return http.build();
+    }
+
+    private static boolean isAdmin(Authentication auth) {
+        return auth != null && auth.getAuthorities().stream()
+                .anyMatch(a -> "ROLE_ADMIN".equals(a.getAuthority()));
     }
 
     private void writeJson(HttpServletResponse response, int status, String error, String message) throws IOException {

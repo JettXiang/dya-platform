@@ -3,12 +3,13 @@ package com.collect.platform.report;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Repository;
 
+import java.sql.Timestamp;
 import java.time.LocalDate;
 import java.util.List;
 import java.util.Map;
 
 /**
- * 日报与采集日报导出的数据访问层。
+ * 日报统计与采集日报导出的数据访问层。
  */
 @Repository
 public class ReportRepository {
@@ -19,75 +20,69 @@ public class ReportRepository {
         this.jdbc = jdbc;
     }
 
-    public int countScheduledWork(LocalDate d) {
-        Integer n = jdbc.queryForObject(
-                "SELECT COUNT(*) FROM schedules WHERE `date` = ? AND status = 'work'", Integer.class, d);
-        return n == null ? 0 : n;
+    /** 区间内入库视频总数、去重作者数、最近入库时间。 */
+    public Map<String, Object> videoSummary(Timestamp from, Timestamp to) {
+        return jdbc.queryForMap("""
+                SELECT COUNT(*) AS videos,
+                       COUNT(DISTINCT author_sec_uid) AS authors,
+                       MAX(collected_at) AS last_at
+                FROM videos WHERE collected_at >= ? AND collected_at < ?
+                """, from, to);
     }
 
-    public int countDayFinals(LocalDate d, boolean onlyComplete) {
-        String sql = onlyComplete
-                ? "SELECT COUNT(*) FROM day_finals WHERE `date` = ? AND complete = 1"
-                : "SELECT COUNT(*) FROM day_finals WHERE `date` = ?";
-        Integer n = jdbc.queryForObject(sql, Integer.class, d);
-        return n == null ? 0 : n;
-    }
-
-    public int countRuns(LocalDate d) {
-        Integer n = jdbc.queryForObject("SELECT COUNT(*) FROM runs WHERE `date` = ?", Integer.class, d);
-        return n == null ? 0 : n;
-    }
-
-    public int countAuthorsCollected(LocalDate d) {
-        Integer n = jdbc.queryForObject("""
-                SELECT COUNT(DISTINCT s.sec_uid) FROM authors_source s
-                JOIN runs r ON r.id = s.run_id WHERE r.`date` = ?
-                """, Integer.class, d);
-        return n == null ? 0 : n;
-    }
-
-    public int countVideos(Object from, Object to) {
-        Integer n = jdbc.queryForObject(
-                "SELECT COUNT(*) FROM videos WHERE collected_at >= ? AND collected_at < ?", Integer.class, from, to);
-        return n == null ? 0 : n;
-    }
-
-    public int countDirectAuthors(Object from, Object to) {
-        Integer n = jdbc.queryForObject("""
-                SELECT COUNT(DISTINCT author_sec_uid) FROM videos
-                WHERE collected_at >= ? AND collected_at < ? AND author_sec_uid IS NOT NULL
-                """, Integer.class, from, to);
-        return n == null ? 0 : n;
-    }
-
-    public Object maxCollectedAt(Object from, Object to) {
-        return jdbc.queryForObject(
-                "SELECT MAX(collected_at) FROM videos WHERE collected_at >= ? AND collected_at < ?", Object.class, from, to);
-    }
-
-    public List<Map<String, Object>> listBatches(LocalDate d) {
-        return jdbc.queryForList(
-                "SELECT batch_no, type, state, total, dedup_total, attempt_count FROM batches WHERE `date` = ? ORDER BY id", d);
-    }
-
-    public List<Map<String, Object>> listAccountRows(LocalDate d) {
+    public List<Map<String, Object>> statusCounts(Timestamp from, Timestamp to) {
         return jdbc.queryForList("""
-                SELECT a.code AS account_code, u.name,
-                       COALESCE(df.complete, 0) AS complete,
-                       COALESCE(df.client_pending_chunks, 0) AS pending_chunks,
-                       df.revision, df.evaluated_at, a.last_heartbeat_at,
-                       (SELECT COUNT(*) FROM runs r
-                        WHERE r.account_id = a.id AND r.`date` = ? AND r.voided_at IS NULL) AS runs,
-                       (SELECT COUNT(DISTINCT src.sec_uid) FROM authors_source src
-                        JOIN runs r ON r.id = src.run_id
-                        WHERE r.account_id = a.id AND r.`date` = ? AND r.voided_at IS NULL) AS authors
-                FROM schedules sc
-                JOIN accounts a ON a.id = sc.account_id
+                SELECT status, COUNT(*) AS n FROM videos
+                WHERE collected_at >= ? AND collected_at < ? GROUP BY status
+                """, from, to);
+    }
+
+    public List<Map<String, Object>> keywordCounts(Timestamp from, Timestamp to) {
+        return jdbc.queryForList("""
+                SELECT keyword_hit, COUNT(*) AS n FROM videos
+                WHERE collected_at >= ? AND collected_at < ? GROUP BY keyword_hit
+                """, from, to);
+    }
+
+    public List<Map<String, Object>> hourlyCounts(Timestamp from, Timestamp to) {
+        return jdbc.queryForList("""
+                SELECT HOUR(collected_at) AS h, COUNT(*) AS n FROM videos
+                WHERE collected_at >= ? AND collected_at < ? GROUP BY HOUR(collected_at)
+                """, from, to);
+    }
+
+    /** 按终端汇总当日入库（含槽位拆分）。 */
+    public List<Map<String, Object>> terminalAgg(Timestamp from, Timestamp to) {
+        return jdbc.queryForList("""
+                SELECT terminal_code,
+                       COUNT(*) AS videos,
+                       COUNT(DISTINCT author_sec_uid) AS authors,
+                       SUM(CASE WHEN slot = 'feed' THEN 1 ELSE 0 END) AS feed_videos,
+                       SUM(CASE WHEN slot = 'search' THEN 1 ELSE 0 END) AS search_videos,
+                       MAX(collected_at) AS last_at
+                FROM videos
+                WHERE collected_at >= ? AND collected_at < ? AND terminal_code IS NOT NULL
+                GROUP BY terminal_code
+                """, from, to);
+    }
+
+    public List<Map<String, Object>> terminals() {
+        return jdbc.queryForList("SELECT code, name, owner_code FROM cdp_terminals ORDER BY id");
+    }
+
+    /** 启用账号的当日排班 + 该账号今日入库数（按采集人编码统计 videos.collected_by）。 */
+    public List<Map<String, Object>> accountRows(LocalDate d, Timestamp from, Timestamp to) {
+        return jdbc.queryForList("""
+                SELECT a.code AS account_code, u.name, s.status, s.note,
+                       (SELECT COUNT(*) FROM videos v
+                        WHERE v.collected_by = u.code
+                          AND v.collected_at >= ? AND v.collected_at < ?) AS videos
+                FROM accounts a
                 JOIN users u ON u.id = a.user_id
-                LEFT JOIN day_finals df ON df.account_id = a.id AND df.`date` = ?
-                WHERE sc.`date` = ? AND sc.status = 'work'
+                LEFT JOIN schedules s ON s.account_id = a.id AND s.`date` = ?
+                WHERE u.status = 1
                 ORDER BY a.code
-                """, d, d, d, d);
+                """, from, to, d);
     }
 
     /** 采集日报导出：collectorCode 非空时只导出该采集人。 */

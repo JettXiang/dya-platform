@@ -111,6 +111,9 @@ public class CdpWebSocketHandler extends TextWebSocketHandler {
                     CdpSession created = new CdpSession(pageWs, ownerOf(terminal, collector),
                             terminalId, slot, ingest, mapper, payload -> { });
                     created.connect();
+                    if (driverProps.isVirtualCursorEnabled()) {
+                        created.installVirtualCursor();
+                    }
                     // 先摘掉出口：前端还没挂上，不需要推帧
                     created.detach();
                     bindDeadCallback(rt, created);
@@ -309,6 +312,9 @@ public class CdpWebSocketHandler extends TextWebSocketHandler {
                 CdpSession created = new CdpSession(pageWs, ownerOf(terminal, rt.collector),
                         terminalId, slot, ingest, mapper, payload -> { });
                 created.connect();
+                if (driverProps.isVirtualCursorEnabled()) {
+                    created.installVirtualCursor();
+                }
                 created.detach();
                 bindDeadCallback(rt, created);
                 rt.cdp = created;

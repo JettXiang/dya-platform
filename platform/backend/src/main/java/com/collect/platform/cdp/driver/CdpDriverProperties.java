@@ -53,6 +53,26 @@ public class CdpDriverProperties {
     /** 验证码暂停期间多久探测一次是否已解封。 */
     private long blockedProbeMs = 8000;
 
+    /* ================= 限流退避（502/验证码/限流后的冷却） ================= */
+
+    /** 命中 502/验证码/限流后的首次冷却时长；连续命中按 2 倍递增。 */
+    private long blockBackoffStartMs = 15 * 60 * 1000L;
+
+    /** 冷却时长上限。 */
+    private long blockBackoffMaxMs = 120 * 60 * 1000L;
+
+    /** 当天同一槽位命中限流达到该次数后暂停到次日（0 表示不限制）。 */
+    private int blockMaxPerDay = 3;
+
+    /** 限流解除后的降速运行时长（0 表示不降速）。 */
+    private long blockRecoverSlowMs = 10 * 60 * 1000L;
+
+    /** 降速期间的间隔倍率。 */
+    private double blockRecoverSlowFactor = 1.5;
+
+    /** 页面内虚拟光标：仅抖音页面显示，跟随真实鼠标事件移动（纯可视化，不参与风控对抗）。 */
+    private boolean virtualCursorEnabled = true;
+
     /** 通道断开后的首次重连等待。 */
     private long offlineBackoffStartMs = 5000;
 
@@ -241,6 +261,54 @@ public class CdpDriverProperties {
 
     public void setBlockedProbeMs(long blockedProbeMs) {
         this.blockedProbeMs = blockedProbeMs;
+    }
+
+    public long getBlockBackoffStartMs() {
+        return blockBackoffStartMs;
+    }
+
+    public void setBlockBackoffStartMs(long blockBackoffStartMs) {
+        this.blockBackoffStartMs = blockBackoffStartMs;
+    }
+
+    public long getBlockBackoffMaxMs() {
+        return blockBackoffMaxMs;
+    }
+
+    public void setBlockBackoffMaxMs(long blockBackoffMaxMs) {
+        this.blockBackoffMaxMs = blockBackoffMaxMs;
+    }
+
+    public int getBlockMaxPerDay() {
+        return blockMaxPerDay;
+    }
+
+    public void setBlockMaxPerDay(int blockMaxPerDay) {
+        this.blockMaxPerDay = blockMaxPerDay;
+    }
+
+    public long getBlockRecoverSlowMs() {
+        return blockRecoverSlowMs;
+    }
+
+    public void setBlockRecoverSlowMs(long blockRecoverSlowMs) {
+        this.blockRecoverSlowMs = blockRecoverSlowMs;
+    }
+
+    public double getBlockRecoverSlowFactor() {
+        return blockRecoverSlowFactor;
+    }
+
+    public void setBlockRecoverSlowFactor(double blockRecoverSlowFactor) {
+        this.blockRecoverSlowFactor = blockRecoverSlowFactor;
+    }
+
+    public boolean isVirtualCursorEnabled() {
+        return virtualCursorEnabled;
+    }
+
+    public void setVirtualCursorEnabled(boolean virtualCursorEnabled) {
+        this.virtualCursorEnabled = virtualCursorEnabled;
     }
 
     public long getOfflineBackoffStartMs() {
