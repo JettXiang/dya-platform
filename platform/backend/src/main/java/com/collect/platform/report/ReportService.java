@@ -97,7 +97,11 @@ public class ReportService {
         for (Map<String, Object> t : repo.terminals()) {
             String code = String.valueOf(t.get("code"));
             listed.add(code);
-            terminalRows.add(terminalRow(code, t.get("name"), t.get("owner_code"), aggByCode.get(code)));
+            Map<String, Object> row = terminalRow(code, t.get("name"), t.get("owner_code"), aggByCode.get(code));
+            row.put("cpu_pct", t.get("cpu_pct"));
+            row.put("mem_pct", t.get("mem_pct"));
+            row.put("disk_pct", t.get("disk_pct"));
+            terminalRows.add(row);
         }
         for (Map.Entry<String, Map<String, Object>> e : aggByCode.entrySet()) {
             if (!listed.contains(e.getKey())) {

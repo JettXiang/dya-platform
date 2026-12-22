@@ -192,7 +192,8 @@ public class CdpController {
         if (port < 1024 || port > 65535) {
             throw new IllegalArgumentException("端口不合法：" + port);
         }
-        boolean created = terminals.announce(code, host, port, text(body.get("name")));
+        boolean created = terminals.announce(code, host, port, text(body.get("name")),
+                metric(body.get("cpu")), metric(body.get("mem")), metric(body.get("disk")));
         Map<String, Object> out = new LinkedHashMap<>();
         out.put("ok", true);
         out.put("code", code);
@@ -386,6 +387,22 @@ public class CdpController {
         }
         String s = String.valueOf(value).trim();
         return s.isEmpty() ? null : s;
+    }
+
+    /** 资源指标百分比（0-100），非法值忽略为 null。 */
+    private static Double metric(Object value) {
+        if (value == null) {
+            return null;
+        }
+        try {
+            double v = value instanceof Number n ? n.doubleValue() : Double.parseDouble(String.valueOf(value).trim());
+            if (Double.isNaN(v) || v < 0 || v > 100) {
+                return null;
+            }
+            return Math.round(v * 10) / 10.0;
+        } catch (Exception ex) {
+            return null;
+        }
     }
 
     /**

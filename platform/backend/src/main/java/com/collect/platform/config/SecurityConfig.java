@@ -61,6 +61,8 @@ public class SecurityConfig {
                         .requestMatchers(HttpMethod.POST, "/api/v1/cdp/terminals").hasRole("ADMIN")
                         .requestMatchers(HttpMethod.PUT, "/api/v1/cdp/terminals/**").hasRole("ADMIN")
                         .requestMatchers(HttpMethod.DELETE, "/api/v1/cdp/terminals/**").hasRole("ADMIN")
+                        .requestMatchers(HttpMethod.POST, "/api/v1/cdp/account-breakers/**").hasRole("ADMIN")
+                        .requestMatchers(HttpMethod.POST, "/api/v1/system/deployments").hasRole("ADMIN")
                         .requestMatchers(HttpMethod.POST, "/api/v1/daily-tasks", "/api/v1/daily-tasks/**").hasRole("ADMIN")
                         .requestMatchers(HttpMethod.DELETE, "/api/v1/daily-tasks/**").hasRole("ADMIN")
                         // 词库：采集员可取词、记词、看周分析、提交新词；维护/删除/导出/审批仍仅管理员

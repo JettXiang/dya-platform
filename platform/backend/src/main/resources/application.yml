@@ -48,6 +48,9 @@ app:
   schedule:
     # 能修改排班的账号白名单（逗号分隔，忽略大小写）：向锦灏（INTERN01）+ XJH2（INTERN01XJH2）；也允许在排班页新建账号
     editors: ${SCHEDULE_EDITORS:INTERN01,INTERN01XJH2}
+  experiment:
+    # 夜间试点/值守节点终端编码（实验号新电脑）
+    terminal-code: ${EXPERIMENT_TERMINAL_CODE:INTERN01 实验号}
   audit:
     # G03 P1：必须落在宿主机持久卷（不要用容器临时目录）
     fallback-dir: ${AUDIT_FALLBACK_DIR:./data/audit-fallback}

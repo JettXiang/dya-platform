@@ -97,6 +97,59 @@ function pickLocalIp(host) {
   })
 }
 
+let lastCpuTimes = null
+
+/** 计算 CPU 使用率（两次上报之间的差值）；首次没有历史值时返回 null。 */
+function cpuPercent() {
+  try {
+    let idle = 0
+    let total = 0
+    for (const c of os.cpus()) {
+      for (const k in c.times) total += c.times[k]
+      idle += c.times.idle
+    }
+    const cur = { idle, total }
+    if (!lastCpuTimes) {
+      lastCpuTimes = cur
+      return null
+    }
+    const dt = cur.total - lastCpuTimes.total
+    const di = cur.idle - lastCpuTimes.idle
+    lastCpuTimes = cur
+    if (dt <= 0) return null
+    return Math.max(0, Math.min(100, (1 - di / dt) * 100))
+  } catch (e) {
+    return null
+  }
+}
+
+/** 内存与磁盘占用百分比；取不到返回 null。 */
+function memPercent() {
+  try {
+    const total = os.totalmem()
+    return total > 0 ? (1 - os.freemem() / total) * 100 : null
+  } catch (e) {
+    return null
+  }
+}
+
+function diskPercent() {
+  try {
+    if (!fs.statfsSync) return null
+    const root = path.parse(__dirname).root || '/'
+    const s = fs.statfsSync(root)
+    const total = Number(s.blocks)
+    const free = Number(s.bfree)
+    return total > 0 ? (1 - free / total) * 100 : null
+  } catch (e) {
+    return null
+  }
+}
+
+function round1(v) {
+  return v === null || v === undefined ? null : Math.round(v * 10) / 10
+}
+
 async function announce() {
   if (!TERMINAL_CODE) return
   let url
@@ -115,7 +168,10 @@ async function announce() {
     code: TERMINAL_CODE,
     name: os.hostname(),
     host: ip,
-    port: LISTEN_PORT
+    port: LISTEN_PORT,
+    cpu: round1(cpuPercent()),
+    mem: round1(memPercent()),
+    disk: round1(diskPercent())
   })
   const req = http.request({
     host: url.hostname,

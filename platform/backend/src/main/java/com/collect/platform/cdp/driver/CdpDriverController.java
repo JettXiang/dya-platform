@@ -21,16 +21,22 @@ public class CdpDriverController {
 
     private final CdpWebSocketHandler handler;
     private final CdpTerminalStore terminals;
+    private final com.collect.platform.cdp.AccountBreakerService breakers;
 
-    public CdpDriverController(CdpWebSocketHandler handler, CdpTerminalStore terminals) {
+    public CdpDriverController(CdpWebSocketHandler handler, CdpTerminalStore terminals,
+                               com.collect.platform.cdp.AccountBreakerService breakers) {
         this.handler = handler;
         this.terminals = terminals;
+        this.breakers = breakers;
     }
 
     @PostMapping("/{terminalId}/{slot}/start")
     public Result<Map<String, Object>> start(@PathVariable String terminalId, @PathVariable String slot,
                                              @RequestBody(required = false) Map<String, Object> body) {
         Map<String, Object> terminal = resolve(terminalId);
+        if (breakers.isTripped(terminalId)) {
+            return Result.fail("账号级熔断中：该终端今日已停采只养号，次日自动恢复或由管理员解除");
+        }
         String keyword = body == null ? null : text(body.get("keyword"));
         String mode = body == null ? null : text(body.get("mode"));
         try {

@@ -84,6 +84,25 @@ async function removeOne(row) {
   }
 }
 
+/* 告警处置状态：PENDING / PROCESSING / RECOVERED / CLOSED */
+const STATUS_LABELS = { PENDING: '待处理', PROCESSING: '处理中', RECOVERED: '已恢复', CLOSED: '已关闭' }
+const STATUS_TYPES = { PENDING: 'danger', PROCESSING: 'warning', RECOVERED: 'success', CLOSED: 'info' }
+function severityType(s) {
+  if (s === 'P0') return 'danger'
+  if (s === 'P1') return 'warning'
+  if (s === 'P2') return 'primary'
+  return 'info'
+}
+async function setStatus(row, status) {
+  try {
+    await api.notificationStatus(row.id, status, '')
+    ElMessage.success('已标记为' + (STATUS_LABELS[status] || status))
+    await load()
+  } catch (e) {
+    ElMessage.error(e.message)
+  }
+}
+
 async function removeSelected() {
   const ids = selectedIds.value
   if (!ids.length) return
@@ -222,7 +241,24 @@ onBeforeUnmount(() => {
         <el-table-column type="selection" width="44" />
         <el-table-column prop="id" label="ID" width="70" />
         <el-table-column prop="kind" label="类型" width="90" />
-        <el-table-column prop="title" label="标题" width="260" />
+        <el-table-column label="等级" width="70">
+          <template #default="{ row }">
+            <el-tag v-if="row.severity" size="small" :type="severityType(row.severity)" effect="dark">{{ row.severity }}</el-tag>
+            <span v-else>—</span>
+          </template>
+        </el-table-column>
+        <el-table-column label="处置" width="86">
+          <template #default="{ row }">
+            <el-tag v-if="row.kind === 'alert'" size="small" :type="STATUS_TYPES[row.status] || 'info'" effect="light">
+              {{ STATUS_LABELS[row.status] || row.status || '—' }}
+            </el-tag>
+            <span v-else>—</span>
+          </template>
+        </el-table-column>
+        <el-table-column prop="title" label="标题" width="230" />
+        <el-table-column label="次数" width="64">
+          <template #default="{ row }">{{ row.occurrences || 1 }}</template>
+        </el-table-column>
         <el-table-column prop="body" label="正文" />
         <el-table-column prop="created_at" label="时间" width="190" />
         <el-table-column label="状态" width="90">
@@ -232,9 +268,20 @@ onBeforeUnmount(() => {
             </el-tag>
           </template>
         </el-table-column>
-        <el-table-column label="操作" width="130">
+        <el-table-column label="操作" width="210">
           <template #default="{ row }">
             <el-button link type="primary" :disabled="!!row.read_flag" @click="markRead(row)">标为已读</el-button>
+            <el-dropdown v-if="row.kind === 'alert'" style="margin: 0 6px" @command="(c) => setStatus(row, c)">
+              <el-button link type="warning">处置</el-button>
+              <template #dropdown>
+                <el-dropdown-menu>
+                  <el-dropdown-item command="PROCESSING">处理中</el-dropdown-item>
+                  <el-dropdown-item command="RECOVERED">已恢复</el-dropdown-item>
+                  <el-dropdown-item command="CLOSED">已关闭</el-dropdown-item>
+                  <el-dropdown-item command="PENDING">退回待处理</el-dropdown-item>
+                </el-dropdown-menu>
+              </template>
+            </el-dropdown>
             <el-button link type="danger" @click="removeOne(row)">删除</el-button>
           </template>
         </el-table-column>

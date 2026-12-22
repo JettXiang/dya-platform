@@ -390,6 +390,33 @@ export const api = {
   cdpTaskRunSummary(date) {
     return request('/api/v1/cdp/task-runs/summary?' + qs({ date }))
   },
+  notificationStatus(id, status, note) {
+    return request('/api/v1/notifications/' + id + '/status', {
+      method: 'POST',
+      body: JSON.stringify({ status, note: note || '' })
+    })
+  },
+  dailyRunReport(date) {
+    return request('/api/v1/reports/daily-run?' + qs({ date }))
+  },
+  generateDailyRunReport(date) {
+    return request('/api/v1/reports/daily-run/generate?' + qs({ date }), { method: 'POST' })
+  },
+  nightExperiment(date) {
+    return request('/api/v1/reports/night-experiment?' + qs({ date }))
+  },
+  systemVersion() {
+    return request('/api/v1/system/version')
+  },
+  deployments(limit) {
+    return request('/api/v1/system/deployments?' + qs({ limit }))
+  },
+  breakers() {
+    return request('/api/v1/cdp/account-breakers')
+  },
+  releaseBreaker(terminal) {
+    return request('/api/v1/cdp/account-breakers/' + encodeURIComponent(terminal) + '/release', { method: 'POST' })
+  },
   cdpCollectSchedules(terminalId) {
     return request('/api/v1/cdp/schedules?' + qs({ terminalId }))
   },

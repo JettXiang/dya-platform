@@ -204,6 +204,14 @@ onBeforeUnmount(() => {
         <el-table-column label="最近入库">
           <template #default="{ row }">{{ clock(row.last_at) }}</template>
         </el-table-column>
+        <el-table-column label="资源（CPU/内存/磁盘）" width="190">
+          <template #default="{ row }">
+            <template v-if="row.cpu_pct != null || row.mem_pct != null || row.disk_pct != null">
+              {{ row.cpu_pct ?? '—' }}% / {{ row.mem_pct ?? '—' }}% / {{ row.disk_pct ?? '—' }}%
+            </template>
+            <span v-else class="small muted">—</span>
+          </template>
+        </el-table-column>
       </el-table>
     </div>
 

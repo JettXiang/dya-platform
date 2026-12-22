@@ -30,6 +30,18 @@ public class NotificationController {
         return Result.ok(null);
     }
 
+    @PostMapping("/{id}/status")
+    @Audited("更新告警状态")
+    public Result<Void> updateStatus(@PathVariable long id, @RequestBody Map<String, Object> body) {
+        service.updateStatus(id, body == null ? null : text(body.get("status")),
+                body == null ? null : text(body.get("note")));
+        return Result.ok(null);
+    }
+
+    private static String text(Object v) {
+        return v == null ? null : String.valueOf(v).trim();
+    }
+
     @PostMapping("/read-all")
     @Audited("通知全部已读")
     public Result<Void> readAll() {

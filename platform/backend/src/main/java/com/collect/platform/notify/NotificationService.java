@@ -65,4 +65,14 @@ public class NotificationService {
                 String.valueOf(body.getOrDefault("body", "")),
                 Boolean.TRUE.equals(body.get("requireNextDay")) ? 1 : 0);
     }
+
+    /** 更新告警处置状态：PENDING / PROCESSING / RECOVERED / CLOSED。 */
+    public void updateStatus(long id, String status, String note) {
+        String s = status == null ? "" : status.trim().toUpperCase();
+        if (!List.of("PENDING", "PROCESSING", "RECOVERED", "CLOSED").contains(s)) {
+            throw new IllegalArgumentException("状态只能是 PENDING / PROCESSING / RECOVERED / CLOSED");
+        }
+        UserContext ctx = UserContext.get();
+        repo.updateStatus(id, s, ctx.getCode(), note == null || note.isBlank() ? null : note.trim());
+    }
 }

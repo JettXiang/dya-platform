@@ -67,7 +67,10 @@ public class ReportRepository {
     }
 
     public List<Map<String, Object>> terminals() {
-        return jdbc.queryForList("SELECT code, name, owner_code FROM cdp_terminals ORDER BY id");
+        return jdbc.queryForList("""
+                SELECT code, name, owner_code, cpu_pct, mem_pct, disk_pct, metrics_at
+                FROM cdp_terminals ORDER BY id
+                """);
     }
 
     /** 启用账号的当日排班 + 该账号今日入库数（按采集人编码统计 videos.collected_by）。 */

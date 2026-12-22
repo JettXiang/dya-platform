@@ -68,6 +68,8 @@ public class AlertMonitor {
             for (Map<String, Object> terminal : terminals.list()) {
                 String code = String.valueOf(terminal.get("code"));
                 boolean online = Boolean.TRUE.equals(terminals.probe(terminal).get("online"));
+                recordOnlineSample(code, online);
+                checkResources(code, terminal);
                 if (online) {
                     terminalOfflineSince.remove(code);
                     clearActive("terminal_offline", code, null);
@@ -165,11 +167,16 @@ public class AlertMonitor {
     private void raise(String type, String terminal, String slot, String title, String message) {
         String key = type + ":" + terminal + ":" + (slot == null ? "" : slot);
         long now = System.currentTimeMillis();
+        String severity = severityOf(type);
         Long last = lastSentAt.get(key);
         if (last == null || now - last >= COOLDOWN_MS) {
             lastSentAt.put(key, now);
             try {
-                notifications.insert(adminId(), "all", null, "alert", title, message, 0);
+                // 同一告警还有未结束记录时合并（累加次数、刷新正文），否则新开一条并打上级别
+                if (!notifications.mergeOpenAlert(key, title, message, severity)) {
+                    notifications.insert(adminId(), "all", null, "alert", title, message, 0);
+                    notifications.tagLatestAlert(key, title, severity);
+                }
             } catch (Exception ex) {
                 log.debug("写告警通知失败: {}", ex.getMessage());
             }
@@ -189,7 +196,59 @@ public class AlertMonitor {
 
     private void clearActive(String type, String terminal, String slot) {
         String key = type + ":" + terminal + ":" + (slot == null ? "" : slot);
-        active.removeIf(item -> key.equals(item.get("key")));
+        boolean removed = active.removeIf(item -> key.equals(item.get("key")));
+        if (removed) {
+            try {
+                // 告警恢复：通知中心里该告警的未结束记录标成 RECOVERED
+                notifications.recoverAlert(key);
+            } catch (Exception ex) {
+                log.debug("告警恢复状态写库失败: {}", ex.getMessage());
+            }
+        }
+    }
+
+    /** 告警分级：多终端/关键服务影响 P1，局部异常 P2，提示 P3；P0 预留给核心服务不可用。 */
+    private static String severityOf(String type) {
+        return switch (type) {
+            case "account_breaker", "captcha" -> "P1";
+            case "resource_high" -> "P3";
+            default -> "P2";
+        };
+    }
+
+    /** 每次终端探测记一条在线样本，用于每日报告的终端在线率（与任务运行时长分开统计）。 */
+    private void recordOnlineSample(String code, boolean online) {
+        try {
+            jdbc.update("INSERT INTO terminal_online_samples (terminal_code, online, sampled_at) VALUES (?,?,NOW(3))",
+                    code, online ? 1 : 0);
+        } catch (Exception ex) {
+            log.debug("写在线采样失败: {}", ex.getMessage());
+        }
+    }
+
+    /** 终端资源（CPU / 内存 / 磁盘）≥90% 记 P3 提示；没上报指标的旧终端跳过。 */
+    private void checkResources(String code, Map<String, Object> terminal) {
+        double cpu = dec(terminal.get("cpu_pct"));
+        double mem = dec(terminal.get("mem_pct"));
+        double disk = dec(terminal.get("disk_pct"));
+        if (cpu < 0 && mem < 0 && disk < 0) {
+            return;
+        }
+        if (Math.max(cpu, Math.max(mem, disk)) >= 90) {
+            raise("resource_high", code, null, "终端资源占用偏高",
+                    "采集终端 " + code + " 资源占用偏高：CPU " + fmt(cpu) + "%、内存 " + fmt(mem)
+                            + "%、磁盘 " + fmt(disk) + "%，请检查该电脑。");
+        } else {
+            clearActive("resource_high", code, null);
+        }
+    }
+
+    private static double dec(Object v) {
+        return v instanceof Number n ? n.doubleValue() : -1;
+    }
+
+    private static String fmt(double v) {
+        return v < 0 ? "—" : String.valueOf(Math.round(v));
     }
 
     private static long number(Object value) {

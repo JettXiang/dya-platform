@@ -26,7 +26,8 @@ public class CdpTerminalStore {
 
     public List<Map<String, Object>> list() {
         return jdbc.queryForList("""
-                SELECT id, code, name, host, port, owner_code, douyin_account, note, created_at
+                SELECT id, code, name, host, port, owner_code, douyin_account, note,
+                       cpu_pct, mem_pct, disk_pct, metrics_at, created_at
                 FROM cdp_terminals ORDER BY id
                 """);
     }
@@ -80,7 +81,23 @@ public class CdpTerminalStore {
      * @return true 表示本次是自动新建
      */
     public boolean announce(String code, String host, int port, String name) {
-        int n = jdbc.update("UPDATE cdp_terminals SET host = ?, port = ? WHERE code = ?", host, port, code);
+        return announce(code, host, port, name, null, null, null);
+    }
+
+    /** 带资源指标的上报：cpu/mem/disk 百分比（旧代理不传时为 null，保留上一次值）。 */
+    public boolean announce(String code, String host, int port, String name, Double cpu, Double mem, Double disk) {
+        boolean hasMetrics = cpu != null || mem != null || disk != null;
+        int n;
+        if (hasMetrics) {
+            n = jdbc.update("""
+                    UPDATE cdp_terminals
+                    SET host = ?, port = ?, cpu_pct = COALESCE(?, cpu_pct), mem_pct = COALESCE(?, mem_pct),
+                        disk_pct = COALESCE(?, disk_pct), metrics_at = NOW(3)
+                    WHERE code = ?
+                    """, host, port, cpu, mem, disk, code);
+        } else {
+            n = jdbc.update("UPDATE cdp_terminals SET host = ?, port = ? WHERE code = ?", host, port, code);
+        }
         recordHost(code, host);
         if (n > 0) {
             bindOwnerIfUserExists(code);
@@ -88,9 +105,11 @@ public class CdpTerminalStore {
         }
         try {
             jdbc.update("""
-                    INSERT INTO cdp_terminals (code, name, host, port, owner_code, douyin_account, note)
-                    VALUES (?,?,?,?,NULL,NULL,?)
-                    """, code, name == null ? code : name, host, port, "自动注册，待分配归属账号");
+                    INSERT INTO cdp_terminals
+                      (code, name, host, port, owner_code, douyin_account, note, cpu_pct, mem_pct, disk_pct, metrics_at)
+                    VALUES (?,?,?,?,NULL,NULL,?,?,?,?, CASE WHEN ? THEN NOW(3) ELSE NULL END)
+                    """, code, name == null ? code : name, host, port, "自动注册，待分配归属账号",
+                    cpu, mem, disk, hasMetrics);
             bindOwnerIfUserExists(code);
             return true;
         } catch (DataIntegrityViolationException dup) {

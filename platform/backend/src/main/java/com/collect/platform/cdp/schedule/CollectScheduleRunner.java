@@ -30,16 +30,20 @@ public class CollectScheduleRunner {
     private final CollectScheduleRepository repo;
     private final CdpWebSocketHandler handler;
     private final CdpTerminalStore terminals;
+    /** 账号级熔断：熔断期间不自动拉起。 */
+    private final com.collect.platform.cdp.AccountBreakerService breakers;
 
     private final Map<String, Long> lastFailAt = new ConcurrentHashMap<>();
     /** 上一轮是否处于采集窗口内：只在「窗口刚结束」那一次复位手动模式，窗口外的手动使用不打扰。 */
     private final java.util.Set<String> windowOpen = ConcurrentHashMap.newKeySet();
 
     public CollectScheduleRunner(CollectScheduleRepository repo,
-                                 CdpWebSocketHandler handler, CdpTerminalStore terminals) {
+                                 CdpWebSocketHandler handler, CdpTerminalStore terminals,
+                                 com.collect.platform.cdp.AccountBreakerService breakers) {
         this.repo = repo;
         this.handler = handler;
         this.terminals = terminals;
+        this.breakers = breakers;
     }
 
     @Scheduled(fixedDelay = 30_000L, initialDelay = 20_000L)
@@ -74,7 +78,11 @@ public class CollectScheduleRunner {
             if (inWindow && !active) {
                 // 手动模式下是人自己控制节奏，定时任务不抢
                 if (!manual) {
-                    start(terminal, slot, rule);
+                    if (breakers != null && breakers.isTripped(terminal)) {
+                        // 账号级熔断期间不自动拉起（次日自动恢复）
+                    } else {
+                        start(terminal, slot, rule);
+                    }
                 }
             } else if (!inWindow && active) {
                 handler.stopDriver(terminal, slot, "定时采集窗口结束，自动停止");

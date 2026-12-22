@@ -44,6 +44,10 @@ public class CdpWebSocketHandler extends TextWebSocketHandler {
     private final SearchKeywordService keywords;
     private final CdpDriverEventRepository driverEvents;
     private final TaskRunService taskRuns;
+    private final AccountBreakerService accountBreakers;
+    /** B 类有限自动恢复：同一槽位每小时最多自动重建会话次数，超限暂停等人工（与 10/30/60 秒退避配合）。 */
+    private static final int MAX_REBUILDS_PER_HOUR = 12;
+    private final Map<String, java.util.ArrayDeque<Long>> rebuildTimes = new ConcurrentHashMap<>();
     /** 前端连接 → 采集会话，只用于转发前端消息。 */
     private final Map<String, CdpSession> sessions = new ConcurrentHashMap<>();
     /** 终端:槽位 → 常驻采集会话。前端切页/重连都复用它，采集状态不归零。 */
@@ -57,7 +61,8 @@ public class CdpWebSocketHandler extends TextWebSocketHandler {
     public CdpWebSocketHandler(CdpClient cdpClient, CdpTerminalStore terminals,
                                VideoIngestService ingest, ObjectMapper mapper,
                                CdpDriverProperties driverProps, SearchKeywordService keywords,
-                               CdpDriverEventRepository driverEvents, TaskRunService taskRuns) {
+                               CdpDriverEventRepository driverEvents, TaskRunService taskRuns,
+                               AccountBreakerService accountBreakers) {
         this.cdpClient = cdpClient;
         this.terminals = terminals;
         this.ingest = ingest;
@@ -66,6 +71,7 @@ public class CdpWebSocketHandler extends TextWebSocketHandler {
         this.keywords = keywords;
         this.driverEvents = driverEvents;
         this.taskRuns = taskRuns;
+        this.accountBreakers = accountBreakers;
         reaper.scheduleWithFixedDelay(this::reapIdleSlots, 60, 60, TimeUnit.SECONDS);
     }
 
@@ -225,6 +231,7 @@ public class CdpWebSocketHandler extends TextWebSocketHandler {
         synchronized (rt) {
             if (rt.driver == null) {
                 rt.driver = new CdpScrollDriver(terminalId, slot, collector, driverProps, keywords, taskRuns,
+                        accountBreakers::isTripped,
                         () -> ensureDriverSession(rt, terminalId, slot),
                         (state, reason, keyword, taskId, errorType, httpStatus, durationMs) -> {
                             try {
@@ -278,6 +285,22 @@ public class CdpWebSocketHandler extends TextWebSocketHandler {
         return out;
     }
 
+    /** 滑动窗口限流：同槽位每小时最多重建 MAX_REBUILDS_PER_HOUR 次。 */
+    private boolean allowRebuild(String key) {
+        long now = System.currentTimeMillis();
+        java.util.ArrayDeque<Long> q = rebuildTimes.computeIfAbsent(key, k -> new java.util.ArrayDeque<>());
+        synchronized (q) {
+            while (!q.isEmpty() && now - q.peekFirst() > 3_600_000L) {
+                q.pollFirst();
+            }
+            if (q.size() >= MAX_REBUILDS_PER_HOUR) {
+                return false;
+            }
+            q.addLast(now);
+            return true;
+        }
+    }
+
     /** 查询驱动状态；还没创建过就返回 null（前端按 IDLE 显示）。 */
     public Map<String, Object> driverStatus(String terminalId, String slot) {
         SlotRuntime rt = slots.get(terminalId + ":" + slot);
@@ -303,6 +326,12 @@ public class CdpWebSocketHandler extends TextWebSocketHandler {
             long now = System.currentTimeMillis();
             if (now < rt.rebuildBlockedUntil) {
                 // 通道抖动退避期内不再重建，等驱动下一轮 tick 自然重试
+                return null;
+            }
+            if (!allowRebuild(terminalId + ":" + slot)) {
+                // B 类有限自动：一小时内自动重建次数达上限后不再无限重试，等人工或次日
+                log.warn("槽位 {}:{} 自动重建已达每小时上限（{} 次），暂停自动恢复等待人工处理",
+                        terminalId, slot, MAX_REBUILDS_PER_HOUR);
                 return null;
             }
             try {
@@ -333,6 +362,7 @@ public class CdpWebSocketHandler extends TextWebSocketHandler {
 
     /** 通道失效：清引用并踢掉前端；驱动在下一轮 tick 自己重连。 */
     private void bindDeadCallback(SlotRuntime rt, CdpSession bound) {
+        // 说明：自动恢复次数上限见 allowRebuild；验证码/登录失效属 C 类必须人工，不走自动重建。
         bound.setOnDead(() -> {
             synchronized (rt) {
                 if (rt.cdp != bound) {

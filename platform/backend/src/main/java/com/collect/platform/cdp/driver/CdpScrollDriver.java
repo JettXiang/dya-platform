@@ -51,6 +51,8 @@ public class CdpScrollDriver {
     private final CdpDriverProperties props;
     private final SearchKeywordService keywords;
     private final TaskRunService taskRuns;
+    /** 账号级熔断判定：命中时不允许启动/自动续跑（次日自动恢复或管理员解除）。 */
+    private final java.util.function.Predicate<String> breakerTripped;
     /** 当前进行中任务的 task_id（无任务时为 null），事件记录自动带上。 */
     private volatile String taskId;
     private volatile long taskStartedAt;
@@ -98,6 +100,7 @@ public class CdpScrollDriver {
 
     public CdpScrollDriver(String terminalCode, String slot, String collectorCode,
                            CdpDriverProperties props, SearchKeywordService keywords, TaskRunService taskRuns,
+                           java.util.function.Predicate<String> breakerTripped,
                            Supplier<CdpSession> sessionSupplier, DriverEventSink eventSink) {
         this.terminalCode = terminalCode;
         this.slot = slot;
@@ -105,6 +108,7 @@ public class CdpScrollDriver {
         this.props = props;
         this.keywords = keywords;
         this.taskRuns = taskRuns;
+        this.breakerTripped = breakerTripped;
         this.sessionSupplier = sessionSupplier;
         this.eventSink = eventSink;
         this.scheduler = Executors.newSingleThreadScheduledExecutor(r -> {
@@ -143,6 +147,9 @@ public class CdpScrollDriver {
     public synchronized Map<String, Object> start(String word, String mode) {
         if (closed) {
             throw new IllegalStateException("驱动已关闭");
+        }
+        if (breakerTripped != null && breakerTripped.test(terminalCode)) {
+            throw new IllegalStateException("账号级熔断中：该终端今日已停采只养号，次日自动恢复或由管理员解除");
         }
         if (!props.isEnabled()) {
             throw new IllegalStateException("下滑驱动未启用（app.cdp.driver.enabled=false）");
@@ -1170,6 +1177,10 @@ public class CdpScrollDriver {
     /** 搜索停止后 3 分钟没有任何搜索操作，自动取词继续；精选不自动起。手动模式不自动续跑。 */
     private long autoResumeIfIdle() {
         if (!"search".equals(slot) || props.getAutoSearchIdleMs() <= 0 || isManualMode()) {
+            return 30000;
+        }
+        // 账号级熔断期间不自动续跑
+        if (breakerTripped != null && breakerTripped.test(terminalCode)) {
             return 30000;
         }
         // 当天限流次数已到上限：不自动续跑，等次日冷却结束后再恢复
