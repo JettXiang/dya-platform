@@ -87,22 +87,20 @@ public class CdpTerminalStore {
     /** 带资源指标的上报：cpu/mem/disk 百分比（旧代理不传时为 null，保留上一次值）。 */
     public boolean announce(String code, String host, int port, String name, Double cpu, Double mem, Double disk) {
         boolean hasMetrics = cpu != null || mem != null || disk != null;
-        int n;
-        if (hasMetrics) {
-            n = jdbc.update("""
-                    UPDATE cdp_terminals
-                    SET host = ?, port = ?, cpu_pct = COALESCE(?, cpu_pct), mem_pct = COALESCE(?, mem_pct),
-                        disk_pct = COALESCE(?, disk_pct), metrics_at = NOW(3)
-                    WHERE code = ?
-                    """, host, port, cpu, mem, disk, code);
-        } else {
-            n = jdbc.update("UPDATE cdp_terminals SET host = ?, port = ? WHERE code = ?", host, port, code);
-        }
-        recordHost(code, host);
-        if (n > 0) {
+        if (updateByCode(code, host, port, cpu, mem, disk, hasMetrics) > 0) {
+            recordHost(code, host);
             bindOwnerIfUserExists(code);
             return false;
         }
+        // 同一台机器（host+port 相同）已登记过归属终端时，把这次上报归到已有终端，
+        // 避免装了通用包（terminal-code.txt 为空、用电脑名上报）再注册一条重复终端
+        String existing = ownedCodeAtEndpoint(host, port, code);
+        if (existing != null) {
+            updateByCode(existing, host, port, cpu, mem, disk, hasMetrics);
+            recordHost(existing, host);
+            return false;
+        }
+        recordHost(code, host);
         try {
             jdbc.update("""
                     INSERT INTO cdp_terminals
@@ -117,6 +115,34 @@ public class CdpTerminalStore {
             jdbc.update("UPDATE cdp_terminals SET host = ?, port = ? WHERE code = ?", host, port, code);
             bindOwnerIfUserExists(code);
             return false;
+        }
+    }
+
+    private int updateByCode(String code, String host, int port, Double cpu, Double mem, Double disk,
+                             boolean hasMetrics) {
+        if (hasMetrics) {
+            return jdbc.update("""
+                    UPDATE cdp_terminals
+                    SET host = ?, port = ?, cpu_pct = COALESCE(?, cpu_pct), mem_pct = COALESCE(?, mem_pct),
+                        disk_pct = COALESCE(?, disk_pct), metrics_at = NOW(3)
+                    WHERE code = ?
+                    """, host, port, cpu, mem, disk, code);
+        }
+        return jdbc.update("UPDATE cdp_terminals SET host = ?, port = ? WHERE code = ?", host, port, code);
+    }
+
+    /** 同一 host:port 上已登记且已归属的终端编码；没有返回 null。 */
+    private String ownedCodeAtEndpoint(String host, int port, String excludeCode) {
+        try {
+            List<Map<String, Object>> rows = jdbc.queryForList("""
+                    SELECT code FROM cdp_terminals
+                    WHERE host = ? AND port = ? AND code <> ?
+                      AND owner_code IS NOT NULL AND owner_code <> ''
+                    ORDER BY id LIMIT 1
+                    """, host, port, excludeCode);
+            return rows.isEmpty() ? null : String.valueOf(rows.get(0).get("code"));
+        } catch (Exception ex) {
+            return null;
         }
     }
 

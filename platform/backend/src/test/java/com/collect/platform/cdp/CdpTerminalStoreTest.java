@@ -14,8 +14,10 @@ import java.util.List;
 import java.util.Map;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 /**
@@ -77,6 +79,22 @@ class CdpTerminalStoreTest {
         CdpClient client = store.clientFor(terminal);
 
         assertThat(client.baseUrl()).isEqualTo("http://10.1.2.113:9223");
+    }
+
+    @Test
+    @DisplayName("代理用电脑名上报但同机同端口已有归属终端时，归并到已有终端不新建")
+    void announceMergesIntoOwnedTerminalOnSameEndpoint() {
+        when(jdbc.update(anyString(), eq("10.1.2.7"), eq(9223), any(), any(), any(), eq("DESKTOP-TGSBNPO")))
+                .thenReturn(0);
+        when(jdbc.queryForList(anyString(), eq("10.1.2.7"), eq(9223), eq("DESKTOP-TGSBNPO")))
+                .thenReturn(List.of(Map.of("code", "INTERN01 实验号")));
+        when(jdbc.update(anyString(), eq("10.1.2.7"), eq(9223), any(), any(), any(), eq("INTERN01 实验号")))
+                .thenReturn(1);
+
+        boolean created = store.announce("DESKTOP-TGSBNPO", "10.1.2.7", 9223, "DESKTOP-TGSBNPO", 6.2, 27.9, 49.0);
+
+        assertThat(created).isFalse();
+        verify(jdbc).update(anyString(), eq("10.1.2.7"), eq(9223), eq(6.2), eq(27.9), eq(49.0), eq("INTERN01 实验号"));
     }
 
     @Test
