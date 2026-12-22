@@ -83,6 +83,7 @@ public class CdpTerminalStore {
         int n = jdbc.update("UPDATE cdp_terminals SET host = ?, port = ? WHERE code = ?", host, port, code);
         recordHost(code, host);
         if (n > 0) {
+            bindOwnerIfUserExists(code);
             return false;
         }
         try {
@@ -90,11 +91,34 @@ public class CdpTerminalStore {
                     INSERT INTO cdp_terminals (code, name, host, port, owner_code, douyin_account, note)
                     VALUES (?,?,?,?,NULL,NULL,?)
                     """, code, name == null ? code : name, host, port, "自动注册，待分配归属账号");
+            bindOwnerIfUserExists(code);
             return true;
         } catch (DataIntegrityViolationException dup) {
             // 并发上报时另一条已经建好了，退回纯更新
             jdbc.update("UPDATE cdp_terminals SET host = ?, port = ? WHERE code = ?", host, port, code);
+            bindOwnerIfUserExists(code);
             return false;
+        }
+    }
+
+    /**
+     * 终端编码正好等于某个启用账号的编码时，自动把归属账号补成该编码：
+     * 采集端 terminal-code.txt 写自己的账号编码即可自动出现在名下，不用管理员再手动分配。
+     * 已经分配过归属的终端不动。
+     */
+    private void bindOwnerIfUserExists(String code) {
+        if (code == null || code.isBlank()) {
+            return;
+        }
+        try {
+            jdbc.update("""
+                    UPDATE cdp_terminals t
+                    SET t.owner_code = t.code
+                    WHERE t.code = ? AND (t.owner_code IS NULL OR t.owner_code = '')
+                      AND EXISTS (SELECT 1 FROM users u WHERE u.code = t.code AND u.status = 1)
+                    """, code);
+        } catch (Exception ex) {
+            // 自动归属失败不影响地址上报
         }
     }
 

@@ -1041,6 +1041,12 @@ const lastLogin = localStorage.getItem('dya_last_login') || ''
       </div>
     </div>
 
+    <!-- 账号名下没有采集终端：明确告诉用户怎么让终端出现 -->
+    <div v-if="!terminals.length" class="no-terminal">
+      <template v-if="isAdmin">还没有登记采集终端：点右上角「终端管理」新增，或在新电脑上启动采集终端包等代理自动上报（约 1 分钟）后刷新。</template>
+      <template v-else>当前账号（{{ me.code }}）名下还没有采集终端：请管理员在「终端管理」把该终端的「归属账号」改成「{{ me.code }}」；若新电脑 terminal-code.txt 写的是账号编码，上报后会自动归属。</template>
+    </div>
+
     <!-- 采集告警：后端巡检发现的问题，恢复后自动消失；× 只在本机隐藏 -->
     <div v-if="visibleAlerts.length" class="alert-bar">
       <div v-for="a in visibleAlerts" :key="a.key" class="alert-item">
@@ -1634,4 +1640,5 @@ const lastLogin = localStorage.getItem('dya_last_login') || ''
 .log-line.bad { color: #c0392b; }
 .log-time { color: var(--dya-muted); flex: none; font-variant-numeric: tabular-nums; }
 .log-empty { font-size: 12px; color: var(--dya-muted); padding: 8px 0 2px; }
+.no-terminal { padding: 10px 14px; border-radius: 10px; background: #fff7e6; border: 1px solid #f2d8a7; color: #8a5a00; font-size: 12.5px; line-height: 1.6; }
 </style>
