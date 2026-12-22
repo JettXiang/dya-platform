@@ -109,6 +109,7 @@ public class DailyReportService {
                        COALESCE(SUM(inserted_count), 0) AS inserted,
                        COALESCE(SUM(insert_failed_count), 0) AS insert_failed,
                        COALESCE(ROUND(AVG(CASE WHEN end_time IS NOT NULL
+                           AND COALESCE(error_message, '') <> '服务重启，未正常收尾'
                            THEN TIMESTAMPDIFF(SECOND, start_time, end_time) END)), 0) AS avg_duration_sec
                 FROM task_runs WHERE start_time >= ? AND start_time < ?
                 """, from, to);
@@ -120,22 +121,25 @@ public class DailyReportService {
                 FROM videos WHERE collected_at >= ? AND collected_at < ?
                 """, from, to);
 
-        long raw = num(task.get("raw"));
-        long valid = num(task.get("valid"));
-        long dup = num(task.get("dup"));
-        long inserted = num(task.get("inserted"));
         long success = num(task.get("success"));
         long failed = num(task.get("failed"));
         long stopped = num(task.get("stopped"));
         long finished = success + failed + stopped;
+        long insertFailed = num(task.get("insert_failed"));
+        long dup = num(task.get("dup"));
+        // 成功入库以 videos 表实际入库为准：任务日志计数只覆盖已落库的任务，服务重启丢失的进行中任务不回填；
+        // 有效按口径 有效 = 重复 + 入库 + 写入失败 还原，保证报表指标自洽
+        long inserted = num(video.get("videos"));
+        long valid = dup + inserted + insertFailed;
+        long raw = Math.max(num(task.get("raw")), valid);
 
         Map<String, Object> output = new LinkedHashMap<>();
         output.put("raw", raw);
         output.put("valid", valid);
         output.put("dup", dup);
         output.put("inserted", inserted);
-        output.put("insert_failed", num(task.get("insert_failed")));
-        output.put("videos", num(video.get("videos")));
+        output.put("insert_failed", insertFailed);
+        output.put("videos", inserted);
         output.put("authors", num(video.get("authors")));
         output.put("dup_rate", pct(dup, valid));
         output.put("keyword_hit_rate", pct(num(video.get("hit")), num(video.get("tagged"))));
@@ -159,6 +163,7 @@ public class DailyReportService {
         for (Map<String, Object> r : jdbc.queryForList("""
                 SELECT terminal_code, COUNT(*) AS tasks,
                        COALESCE(SUM(CASE WHEN end_time IS NOT NULL
+                           AND COALESCE(error_message, '') <> '服务重启，未正常收尾'
                            THEN TIMESTAMPDIFF(SECOND, start_time, end_time) ELSE 0 END), 0) AS running_sec,
                        COALESCE(SUM(inserted_count), 0) AS inserted
                 FROM task_runs WHERE start_time >= ? AND start_time < ? GROUP BY terminal_code
@@ -172,6 +177,12 @@ public class DailyReportService {
                 """, from, to)) {
             onlineByTerminal.put(String.valueOf(r.get("terminal_code")), r);
         }
+        Map<String, Long> videosByTerminal = new LinkedHashMap<>();
+        for (Map<String, Object> r : jdbc.queryForList(
+                "SELECT terminal_code, COUNT(*) AS n FROM videos WHERE collected_at >= ? AND collected_at < ? GROUP BY terminal_code",
+                from, to)) {
+            videosByTerminal.put(String.valueOf(r.get("terminal_code")), num(r.get("n")));
+        }
         List<Map<String, Object>> terminalRows = new ArrayList<>();
         for (Map<String, Object> t : jdbc.queryForList(
                 "SELECT code, name, owner_code, cpu_pct, mem_pct, disk_pct FROM cdp_terminals ORDER BY id")) {
@@ -184,7 +195,7 @@ public class DailyReportService {
             row.put("owner_code", t.get("owner_code"));
             row.put("tasks", tr == null ? 0L : num(tr.get("tasks")));
             row.put("running_sec", tr == null ? 0L : num(tr.get("running_sec")));
-            row.put("inserted", tr == null ? 0L : num(tr.get("inserted")));
+            row.put("inserted", videosByTerminal.getOrDefault(code, 0L));
             row.put("online_rate", on == null ? null : pct(num(on.get("online")), num(on.get("total"))));
             row.put("cpu_pct", t.get("cpu_pct"));
             row.put("mem_pct", t.get("mem_pct"));
@@ -238,7 +249,7 @@ public class DailyReportService {
         out.put("terminals", terminalRows);
         out.put("quality", quality);
         out.put("ops", ops);
-        out.put("metrics_note", "口径：有效 = 重复 + 入库 + 写入失败；成功率 = 成功 ÷ 已结束任务；在线率 = 在线采样 ÷ 总采样（与任务运行时长分开统计）");
+        out.put("metrics_note", "口径：成功入库 = videos 表实际入库数；有效 = 重复 + 入库 + 写入失败；原始/重复/写入失败 = 任务日志汇总；成功率 = 成功 ÷ 已结束任务；在线率 = 在线采样 ÷ 总采样（与任务运行时长分开统计）");
         return out;
     }
 
@@ -343,8 +354,10 @@ public class DailyReportService {
                        COALESCE(SUM(inserted_count), 0) AS inserted,
                        COALESCE(SUM(insert_failed_count), 0) AS insert_failed,
                        COALESCE(SUM(CASE WHEN end_time IS NOT NULL
+                           AND COALESCE(error_message, '') <> '服务重启，未正常收尾'
                            THEN TIMESTAMPDIFF(SECOND, start_time, end_time) ELSE 0 END), 0) AS running_sec,
                        COALESCE(ROUND(AVG(CASE WHEN end_time IS NOT NULL
+                           AND COALESCE(error_message, '') <> '服务重启，未正常收尾'
                            THEN TIMESTAMPDIFF(SECOND, start_time, end_time) END)), 0) AS avg_duration_sec
                 FROM task_runs WHERE start_time >= ? AND start_time < ?
                 """ + (onlyTerminal ? " AND terminal_code = ? " : "");
@@ -362,15 +375,17 @@ public class DailyReportService {
                 ? jdbc.queryForMap(videoSql, start, end, terminalCode)
                 : jdbc.queryForMap(videoSql, start, end);
 
-        long raw = num(task.get("raw"));
-        long valid = num(task.get("valid"));
-        long dup = num(task.get("dup"));
-        long inserted = num(task.get("inserted"));
         long success = num(task.get("success"));
         long failed = num(task.get("failed"));
         long stopped = num(task.get("stopped"));
         long finished = success + failed + stopped;
         double hours = num(task.get("running_sec")) / 3600.0;
+        long insertFailed = num(task.get("insert_failed"));
+        long dup = num(task.get("dup"));
+        // 与每日运行报告一致：入库取 videos 实际入库数，有效 = 重复 + 入库 + 写入失败
+        long inserted = num(video.get("videos"));
+        long valid = dup + inserted + insertFailed;
+        long raw = Math.max(num(task.get("raw")), valid);
 
         Map<String, Object> m = new LinkedHashMap<>();
         m.put("tasks", num(task.get("tasks")));
@@ -381,7 +396,7 @@ public class DailyReportService {
         m.put("valid", valid);
         m.put("dup", dup);
         m.put("inserted", inserted);
-        m.put("insert_failed", num(task.get("insert_failed")));
+        m.put("insert_failed", insertFailed);
         m.put("quality_rate", pct(valid, raw));
         m.put("dup_rate", pct(dup, valid));
         m.put("running_hours", Math.round(hours * 100) / 100.0);

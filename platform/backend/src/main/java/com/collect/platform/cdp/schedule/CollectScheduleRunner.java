@@ -24,8 +24,8 @@ import java.util.concurrent.ConcurrentHashMap;
 public class CollectScheduleRunner {
 
     private static final Logger log = LoggerFactory.getLogger(CollectScheduleRunner.class);
-    /** 同一规则启动失败 5 分钟内不重复刷日志。 */
-    private static final long FAIL_LOG_COOLDOWN_MS = 5 * 60_000L;
+    /** 同一规则启动失败 1 分钟内不重复重试/刷日志，避免服务重启后通道未就绪要等 5 分钟才恢复。 */
+    private static final long FAIL_LOG_COOLDOWN_MS = 60_000L;
 
     private final CollectScheduleRepository repo;
     private final CdpWebSocketHandler handler;

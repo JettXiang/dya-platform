@@ -40,6 +40,43 @@ public class TaskRunRepository {
                 trim(errorType, 32), trim(errorMessage, 255), taskId);
     }
 
+    /** 进行中任务计数快照：长任务结束前也持续刷新，避免库里一直是 0。 */
+    public int updateProgress(String taskId, int raw, int valid, int dup, int inserted, int failed) {
+        return jdbc.update("""
+                UPDATE task_runs
+                SET raw_count = ?, valid_count = ?, dup_count = ?, inserted_count = ?, insert_failed_count = ?
+                WHERE task_id = ? AND status = 'RUNNING'
+                """, raw, valid, dup, inserted, failed, taskId);
+    }
+
+    /** 服务启动收尾：库里仍是 RUNNING 的任务是上次进程遗留（内存活动表已清空），统一标 STOPPED。 */
+    public int closeStaleRunning(String reason, List<String> keepTaskIds) {
+        String msg = trim(reason, 255);
+        if (keepTaskIds == null || keepTaskIds.isEmpty()) {
+            return jdbc.update("""
+                    UPDATE task_runs
+                    SET end_time = NOW(3), status = 'STOPPED', error_message = COALESCE(error_message, ?)
+                    WHERE status = 'RUNNING'
+                    """, msg);
+        }
+        StringBuilder sql = new StringBuilder("""
+                UPDATE task_runs
+                SET end_time = NOW(3), status = 'STOPPED', error_message = COALESCE(error_message, ?)
+                WHERE status = 'RUNNING' AND task_id NOT IN (
+                """);
+        List<Object> args = new ArrayList<>();
+        args.add(msg);
+        for (int i = 0; i < keepTaskIds.size(); i++) {
+            if (i > 0) {
+                sql.append(",");
+            }
+            sql.append("?");
+            args.add(keepTaskIds.get(i));
+        }
+        sql.append(")");
+        return jdbc.update(sql.toString(), args.toArray());
+    }
+
     public long countByDate(LocalDate date, String terminalCode, String slot, String status, String keyword) {
         List<Object> args = new ArrayList<>();
         String where = where(date, terminalCode, slot, status, keyword, args);
@@ -79,6 +116,7 @@ public class TaskRunRepository {
                        COALESCE(SUM(inserted_count), 0) AS inserted,
                        COALESCE(SUM(insert_failed_count), 0) AS insert_failed,
                        COALESCE(ROUND(AVG(CASE WHEN end_time IS NOT NULL
+                           AND COALESCE(error_message, '') <> '服务重启，未正常收尾'
                            THEN TIMESTAMPDIFF(SECOND, start_time, end_time) END)), 0) AS avg_duration_sec
                 FROM task_runs
                 WHERE start_time >= ? AND start_time < ?

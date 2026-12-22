@@ -2,14 +2,18 @@ package com.collect.platform.cdp;
 
 import org.junit.jupiter.api.Test;
 
+import java.util.List;
+
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
 
 class TaskRunServiceTest {
 
@@ -71,5 +75,21 @@ class TaskRunServiceTest {
         assertEquals(TaskErrorType.GATEWAY_502, TaskErrorType.parse("gateway_502"));
         assertEquals(TaskErrorType.UNKNOWN, TaskErrorType.parse("something_new"));
         assertNull(TaskErrorType.parse(null));
+    }
+
+    @Test
+    void flushActiveWritesRunningCountsAndReconcileClosesStale() {
+        TaskRunRepository repo = mock(TaskRunRepository.class);
+        TaskRunService service = new TaskRunService(repo);
+
+        String id = service.begin("INTERN01 实验号", "feed", "feed", "");
+        service.report("INTERN01 实验号", "feed", 20, 12, 5, 7, 0);
+
+        service.flushActive();
+        verify(repo).updateProgress(id, 20, 12, 5, 7, 0);
+
+        when(repo.closeStaleRunning(eq("服务重启，未正常收尾"), anyList())).thenReturn(3);
+        service.reconcileStaleRunning();
+        verify(repo).closeStaleRunning(eq("服务重启，未正常收尾"), eq(List.of(id)));
     }
 }

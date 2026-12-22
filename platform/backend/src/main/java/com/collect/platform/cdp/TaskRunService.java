@@ -2,8 +2,13 @@ package com.collect.platform.cdp;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.boot.context.event.ApplicationReadyEvent;
+import org.springframework.context.event.EventListener;
+import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Service;
 
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
@@ -116,6 +121,35 @@ public class TaskRunService {
     public String activeTaskId(String terminalCode, String slot) {
         Active a = active.get(key(terminalCode, slot));
         return a == null ? null : a.taskId;
+    }
+
+    /** 每 15 秒把进行中任务的计数快照刷到库里，避免长任务结束前 task_runs 一直是 0。 */
+    @Scheduled(fixedDelay = 15000)
+    public void flushActive() {
+        for (Active a : active.values()) {
+            try {
+                repo.updateProgress(a.taskId, a.raw.get(), a.valid.get(), a.dup.get(), a.inserted.get(), a.failed.get());
+            } catch (Exception ex) {
+                log.debug("刷新进行中任务计数失败: {}", ex.getMessage());
+            }
+        }
+    }
+
+    /** 启动时把上次进程遗留的 RUNNING 任务收尾为 STOPPED（保留当前内存里刚启动的任务）。 */
+    @EventListener(ApplicationReadyEvent.class)
+    public void reconcileStaleRunning() {
+        try {
+            List<String> keep = new ArrayList<>();
+            for (Active a : active.values()) {
+                keep.add(a.taskId);
+            }
+            int n = repo.closeStaleRunning("服务重启，未正常收尾", keep);
+            if (n > 0) {
+                log.info("启动收尾残留 RUNNING 任务 {} 条", n);
+            }
+        } catch (Exception ex) {
+            log.debug("收尾残留 RUNNING 任务失败: {}", ex.getMessage());
+        }
     }
 
     private void persistFinish(Active a, String status, String errorType, String errorMessage) {
