@@ -43,6 +43,7 @@ public class CdpWebSocketHandler extends TextWebSocketHandler {
     private final CdpDriverProperties driverProps;
     private final SearchKeywordService keywords;
     private final CdpDriverEventRepository driverEvents;
+    private final TaskRunService taskRuns;
     /** 前端连接 → 采集会话，只用于转发前端消息。 */
     private final Map<String, CdpSession> sessions = new ConcurrentHashMap<>();
     /** 终端:槽位 → 常驻采集会话。前端切页/重连都复用它，采集状态不归零。 */
@@ -56,7 +57,7 @@ public class CdpWebSocketHandler extends TextWebSocketHandler {
     public CdpWebSocketHandler(CdpClient cdpClient, CdpTerminalStore terminals,
                                VideoIngestService ingest, ObjectMapper mapper,
                                CdpDriverProperties driverProps, SearchKeywordService keywords,
-                               CdpDriverEventRepository driverEvents) {
+                               CdpDriverEventRepository driverEvents, TaskRunService taskRuns) {
         this.cdpClient = cdpClient;
         this.terminals = terminals;
         this.ingest = ingest;
@@ -64,6 +65,7 @@ public class CdpWebSocketHandler extends TextWebSocketHandler {
         this.driverProps = driverProps;
         this.keywords = keywords;
         this.driverEvents = driverEvents;
+        this.taskRuns = taskRuns;
         reaper.scheduleWithFixedDelay(this::reapIdleSlots, 60, 60, TimeUnit.SECONDS);
     }
 
@@ -109,7 +111,7 @@ public class CdpWebSocketHandler extends TextWebSocketHandler {
                     }
                     String pageWs = client.ensureDouyinPage(entryUrlFor(slot), slot);
                     CdpSession created = new CdpSession(pageWs, ownerOf(terminal, collector),
-                            terminalId, slot, ingest, mapper, payload -> { });
+                            terminalId, slot, ingest, mapper, taskRuns, payload -> { });
                     created.connect();
                     if (driverProps.isVirtualCursorEnabled()) {
                         created.installVirtualCursor();
@@ -222,11 +224,12 @@ public class CdpWebSocketHandler extends TextWebSocketHandler {
         SlotRuntime rt = slots.computeIfAbsent(key, SlotRuntime::new);
         synchronized (rt) {
             if (rt.driver == null) {
-                rt.driver = new CdpScrollDriver(terminalId, slot, collector, driverProps, keywords,
+                rt.driver = new CdpScrollDriver(terminalId, slot, collector, driverProps, keywords, taskRuns,
                         () -> ensureDriverSession(rt, terminalId, slot),
-                        (state, reason, keyword) -> {
+                        (state, reason, keyword, taskId, errorType, httpStatus, durationMs) -> {
                             try {
-                                driverEvents.record(terminalId, slot, state, reason, keyword);
+                                driverEvents.record(terminalId, slot, taskId, state, reason, keyword,
+                                        errorType, httpStatus, durationMs);
                             } catch (Exception ex) {
                                 log.debug("写驱动事件失败: {}", ex.getMessage());
                             }
@@ -310,7 +313,7 @@ public class CdpWebSocketHandler extends TextWebSocketHandler {
                 CdpClient client = terminals.clientFor(terminal);
                 String pageWs = client.ensureDouyinPage(entryUrlFor(slot), slot);
                 CdpSession created = new CdpSession(pageWs, ownerOf(terminal, rt.collector),
-                        terminalId, slot, ingest, mapper, payload -> { });
+                        terminalId, slot, ingest, mapper, taskRuns, payload -> { });
                 created.connect();
                 if (driverProps.isVirtualCursorEnabled()) {
                     created.installVirtualCursor();

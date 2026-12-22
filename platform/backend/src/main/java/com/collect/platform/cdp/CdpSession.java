@@ -94,11 +94,12 @@ public class CdpSession implements AutoCloseable {
     private int shotTimeouts;
 
     public CdpSession(String pageWsUrl, String collector, String terminalCode, String slot,
-                      VideoIngestService ingest, ObjectMapper mapper, Consumer<String> sink) {
+                      VideoIngestService ingest, ObjectMapper mapper, TaskRunService taskRuns,
+                      Consumer<String> sink) {
         this.pageWsUrl = pageWsUrl;
         this.terminalCode = terminalCode;
         this.mapper = mapper;
-        this.ingestBridge = new CdpIngestBridge(ingest, mapper, collector, terminalCode, slot);
+        this.ingestBridge = new CdpIngestBridge(ingest, mapper, collector, terminalCode, slot, taskRuns);
         this.sink = sink;
         this.attached = sink != null;
     }
@@ -226,17 +227,27 @@ public class CdpSession implements AutoCloseable {
                 "button", "left", "buttons", 0, "clickCount", 1));
     }
 
+    /** 当前虚拟光标位置（视口 CSS 像素）。 */
+    public double getMouseX() {
+        return mouseX;
+    }
+
+    public double getMouseY() {
+        return mouseY;
+    }
+
     /**
-     * 拟人点击：从虚拟光标当前位置沿合成轨迹移到目标，再按真实鼠标事件序列派发
-     * （moved 序列 → pressed → released），坐标是视口 CSS 像素。
+     * 拟人移动（不点击）：从虚拟光标当前位置沿随机弧线轨迹（含 AR(1) 抖动、随机时长、偶发微停顿）
+     * 移到目标点。页面里的虚拟光标监听 mousemove，会跟着轨迹走。
      *
      * @param jitterPercent 抖动强度 0-100（55 ≈ 中档）
      */
-    public void humanClick(double x, double y, int jitterPercent) {
-        double jf = HumanMouse.jitterFactor(jitterPercent);
-        double[] pt = humanMouse.clickPoint(x, y, jf);
-        double tx = pt[0];
-        double ty = pt[1];
+    public void glideTo(double x, double y, int jitterPercent) {
+        moveAlong(x, y, HumanMouse.jitterFactor(jitterPercent));
+    }
+
+    /** 沿合成轨迹逐点派发 mouseMoved，更新虚拟光标位置。 */
+    private void moveAlong(double tx, double ty, double jf) {
         for (HumanMouse.Step s : humanMouse.planMove(mouseX, mouseY, tx, ty, jf)) {
             sleepQuiet(s.dtMs());
             moveTo(s.x(), s.y());
@@ -248,6 +259,20 @@ public class CdpSession implements AutoCloseable {
             mouseX = tx;
             mouseY = ty;
         }
+    }
+
+    /**
+     * 拟人点击：从虚拟光标当前位置沿合成轨迹移到目标，再按真实鼠标事件序列派发
+     * （moved 序列 → pressed → released），坐标是视口 CSS 像素。
+     *
+     * @param jitterPercent 抖动强度 0-100（55 ≈ 中档）
+     */
+    public void humanClick(double x, double y, int jitterPercent) {
+        double jf = HumanMouse.jitterFactor(jitterPercent);
+        double[] pt = humanMouse.clickPoint(x, y, jf);
+        double tx = pt[0];
+        double ty = pt[1];
+        moveAlong(tx, ty, jf);
         sleepQuiet(55 + ThreadLocalRandom.current().nextInt(106));
         send("Input.dispatchMouseEvent", Map.of(
                 "type", "mousePressed", "x", tx, "y", ty,

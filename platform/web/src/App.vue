@@ -3,6 +3,7 @@ import { computed, markRaw, ref, watch } from 'vue'
 import { ElMessage } from 'element-plus'
 import { api, setSession, clearSession, getToken, getUser } from './api'
 import Daily from './views/Daily.vue'
+import TaskRuns from './views/TaskRuns.vue'
 import FeedCollect from './views/FeedCollect.vue'
 import SearchCollect from './views/SearchCollect.vue'
 import VideoData from './views/VideoData.vue'
@@ -27,6 +28,7 @@ const loading = ref(false)
 
 const views = {
   daily: markRaw(Daily),
+  taskruns: markRaw(TaskRuns),
   feed: markRaw(FeedCollect),
   search: markRaw(SearchCollect),
   videos: markRaw(VideoData),
@@ -54,7 +56,7 @@ const navGroups = computed(() => {
   // 采集员只保留采集动作相关的入口；管理员始终全量
   const role = String(user.value.role || '').toLowerCase()
   const allowed = role === 'collector'
-    ? new Set(['daily', 'schedule', 'notifications', 'feed', 'search', 'videos', 'aidrama', 'keyword'])
+    ? new Set(['daily', 'taskruns', 'schedule', 'notifications', 'feed', 'search', 'videos', 'aidrama', 'keyword'])
     : role === 'uploader'
       ? new Set(['daily', 'notifications', 'videos', 'uploads', 'batches', 'chain'])
       : role === 'reviewer'
@@ -67,6 +69,7 @@ const navGroups = computed(() => {
       label: '日常工作区',
       items: [
         { key: 'daily', label: '今日总览' },
+        { key: 'taskruns', label: '任务日志' },
         { key: 'schedule', label: '排班' },
         { key: 'notifications', label: '通知中心' }
       ]
@@ -118,6 +121,7 @@ const navGroups = computed(() => {
 
 const pageDesc = {
   daily: '当日账号采集完成度、批次与异常概览',
+  taskruns: '任务级执行日志：每次任务的产出、耗时与异常分类',
   feed: '抖音精选频道工作区，下滑即开始入库',
   search: '抖音搜索结果工作区，输关键词后开始采集',
   videos: '采集到的视频明细、采集人与上传状态',
@@ -224,6 +228,7 @@ watch([navGroups, active], () => {
 
 const ICON_PATHS = {
   daily: '<rect x="2" y="2" width="5" height="5" rx="1"/><rect x="9" y="2" width="5" height="5" rx="1"/><rect x="2" y="9" width="5" height="5" rx="1"/><rect x="9" y="9" width="5" height="5" rx="1"/>',
+  taskruns: '<path d="M3 3.5h10M3 8h10M3 12.5h6"/><circle cx="12.5" cy="12.5" r="1.4"/>',
   schedule: '<rect x="2.5" y="3.5" width="11" height="10" rx="1.5"/><path d="M2.5 6.5h11M5.5 2v2.5M10.5 2v2.5"/>',
   notifications: '<path d="M8 2.5a3 3 0 0 1 3 3v2l1.2 2.2H3.8L5 7.5v-2a3 3 0 0 1 3-3Z"/><path d="M6.6 12.2a1.5 1.5 0 0 0 2.8 0"/>',
   feed: '<path d="M2 4.5h12M2 8h12M2 11.5h8"/>',

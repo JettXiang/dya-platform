@@ -1,6 +1,8 @@
 package com.collect.platform.cdp.driver;
 
 import com.collect.platform.cdp.CdpSession;
+import com.collect.platform.cdp.TaskErrorType;
+import com.collect.platform.cdp.TaskRunService;
 import com.collect.platform.search.SearchKeywordService;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -31,9 +33,10 @@ public class CdpScrollDriver {
 
     public enum State { IDLE, RUNNING, WATCHING, RESTING, PAUSED_BLOCKED, PAUSED_OFFLINE, STOPPED }
 
-    /** 驱动状态事件回调（state, reason, keyword）；写库失败不影响驱动。 */
+    /** 驱动状态事件回调（state, reason, keyword, taskId, errorType, httpStatus, durationMs）；写库失败不影响驱动。 */
     public interface DriverEventSink {
-        void record(String state, String reason, String keyword);
+        void record(String state, String reason, String keyword, String taskId, String errorType,
+                    Integer httpStatus, Long durationMs);
     }
 
     private static final Logger log = LoggerFactory.getLogger(CdpScrollDriver.class);
@@ -47,6 +50,10 @@ public class CdpScrollDriver {
     private final String collectorCode;
     private final CdpDriverProperties props;
     private final SearchKeywordService keywords;
+    private final TaskRunService taskRuns;
+    /** 当前进行中任务的 task_id（无任务时为 null），事件记录自动带上。 */
+    private volatile String taskId;
+    private volatile long taskStartedAt;
     /** 每次 tick 取当前会话；内部会在通道断开时尝试重建，失败返回 null。 */
     private final Supplier<CdpSession> sessionSupplier;
     private final DriverEventSink eventSink;
@@ -90,13 +97,14 @@ public class CdpScrollDriver {
     private int offlineFails;
 
     public CdpScrollDriver(String terminalCode, String slot, String collectorCode,
-                           CdpDriverProperties props, SearchKeywordService keywords,
+                           CdpDriverProperties props, SearchKeywordService keywords, TaskRunService taskRuns,
                            Supplier<CdpSession> sessionSupplier, DriverEventSink eventSink) {
         this.terminalCode = terminalCode;
         this.slot = slot;
         this.collectorCode = collectorCode;
         this.props = props;
         this.keywords = keywords;
+        this.taskRuns = taskRuns;
         this.sessionSupplier = sessionSupplier;
         this.eventSink = eventSink;
         this.scheduler = Executors.newSingleThreadScheduledExecutor(r -> {
@@ -151,6 +159,8 @@ public class CdpScrollDriver {
         recoverSlowUntil = 0;
         session.setListening(true);
         prepare(session, word);
+        // 重新启动：上一段任务（如果还在跑）按 STOPPED 收尾，再开新任务
+        finishTask("STOPPED", null, "重新启动");
         state = State.RUNNING;
         startedAt = System.currentTimeMillis();
         pausedAt = 0;
@@ -162,6 +172,7 @@ public class CdpScrollDriver {
         offlineFails = 0;
         delayMs = (int) baseDelay();
         lastKeywordAt = System.currentTimeMillis();
+        beginTask();
         recordEvent("启动");
         pushState(session);
         ensureChain();
@@ -180,6 +191,7 @@ public class CdpScrollDriver {
         lastKeywordAt = System.currentTimeMillis();
         screens = 0;
         recordEvent(message);
+        finishTask("STOPPED", null, message);
         CdpSession session = safeSession();
         if (session != null) {
             pushState(session);
@@ -197,6 +209,7 @@ public class CdpScrollDriver {
         scheduler.shutdownNow();
         state = State.IDLE;
         recordEvent("关闭");
+        finishTask("STOPPED", null, "驱动关闭");
     }
 
     /** 定时采集窗口结束：手动模式复位成自动，第二天到点仍能自动开跑。 */
@@ -292,7 +305,7 @@ public class CdpScrollDriver {
             if (state != State.PAUSED_OFFLINE) {
                 state = State.PAUSED_OFFLINE;
                 message = "采集通道断开，正在自动重连（第 " + offlineFails + " 次）";
-                recordEvent("通道断开");
+                recordEvent("通道断开", TaskErrorType.NETWORK.name(), null, null);
             }
             pushState(safeSession());
             return offlineDelay();
@@ -356,9 +369,10 @@ public class CdpScrollDriver {
         int distance = props.getWheelMinDistance()
                 + ThreadLocalRandom.current().nextInt(
                         Math.max(1, props.getWheelMaxDistance() - props.getWheelMinDistance() + 1));
-        session.moveTo(500 + ThreadLocalRandom.current().nextDouble() * 320,
-                280 + ThreadLocalRandom.current().nextDouble() * 220);
-        session.wheel(640, 420, distance);
+        // 滚动前用随机弧线轨迹（带抖动）把虚拟光标移到随机位置，滚轮事件发生在光标处
+        session.glideTo(500 + ThreadLocalRandom.current().nextDouble() * 320,
+                280 + ThreadLocalRandom.current().nextDouble() * 220, props.getJitterPercent());
+        session.wheel(session.getMouseX(), session.getMouseY(), distance);
         screens++;
 
         // 养号模式：滚完一屏后按概率点进视频观看（只在搜索页开）
@@ -481,6 +495,8 @@ public class CdpScrollDriver {
         state = State.RESTING;
         message = reason + "，休息 " + Math.round(rest / 1000.0) + " 秒后换词";
         recordEvent(reason + "，换词 " + next);
+        // 当前关键词这一段算正常结束（SUCCESS），休息结束后另开新任务
+        finishTask("SUCCESS", null, reason);
         pushState(session);
         log.info("{}:{} {}，休息 {} 秒后换词：{}", terminalCode, slot, reason, Math.round(rest / 1000.0), next);
     }
@@ -507,6 +523,7 @@ public class CdpScrollDriver {
         startedAt = System.currentTimeMillis();
         state = State.RUNNING;
         message = "休息结束，开始搜索：" + next;
+        beginTask();
         recordEvent("休息结束，换词：" + next);
         pushState(session);
         log.info("{}:{} 休息结束，换词：{}", terminalCode, slot, next);
@@ -553,8 +570,8 @@ public class CdpScrollDriver {
         pushState(session);
         log.info("{}:{} 养号点开视频 {}", terminalCode, slot, clickedAwemeId);
 
-        session.moveTo(320 + ThreadLocalRandom.current().nextDouble() * 520,
-                220 + ThreadLocalRandom.current().nextDouble() * 260);
+        session.glideTo(320 + ThreadLocalRandom.current().nextDouble() * 520,
+                220 + ThreadLocalRandom.current().nextDouble() * 260, props.getJitterPercent());
         sleepMs(1200);
         // 先等弹层，最多 8 秒；弹层没起来就直接打开视频页兜底
         String pageType = "list";
@@ -633,8 +650,8 @@ public class CdpScrollDriver {
                     message = "养号观看中，" + left + " 秒后返回";
                     pushState(session);
                     // 观看期间轻微动一下鼠标，避免完全静止
-                    session.moveTo(360 + ThreadLocalRandom.current().nextDouble() * 480,
-                            260 + ThreadLocalRandom.current().nextDouble() * 280);
+                    session.glideTo(360 + ThreadLocalRandom.current().nextDouble() * 480,
+                            260 + ThreadLocalRandom.current().nextDouble() * 280, props.getJitterPercent());
                 }
             }
             // 返回列表页：先按 Esc 关弹层，再按需要后退
@@ -989,7 +1006,12 @@ public class CdpScrollDriver {
         long cooldown = blockCooldownMs(blockedCount, props, now);
         blockedCooldownUntil = now + cooldown;
         message = blockedMessage(now);
-        recordEvent(reason != null ? reason : (by502 ? "502" : "验证码/限流"));
+        // 异常分类基于可观察证据：502 归网关异常，验证码与平台限流分开记
+        TaskErrorType errorType = classifyBlock(session, by502);
+        long elapsed = taskStartedAt > 0 ? Math.max(0, now - taskStartedAt) : 0;
+        recordEvent(reason != null ? reason : (by502 ? "502" : "验证码/限流"),
+                errorType.name(), by502 ? 502 : null, elapsed > 0 ? elapsed : null);
+        finishTask("FAILED", errorType.name(), message);
         pushState(session);
         log.info("{}:{} 命中{}，今日第 {} 次，冷却 {} 分钟后探测", terminalCode, slot,
                 by502 ? " 502" : "验证码/限流", blockedCount, Math.round(cooldown / 60_000.0));
@@ -1043,6 +1065,8 @@ public class CdpScrollDriver {
         message = slowMs > 0
                 ? "限制已解除，降速恢复（前 " + Math.max(1, slowMs / 60_000) + " 分钟间隔 ×" + props.getBlockRecoverSlowFactor() + "）"
                 : "限制已解除，自动继续下滑";
+        // 受阻任务已按 FAILED 收尾，解除后继续采集另开一段任务
+        beginTask();
         recordEvent("限制解除");
         pushState(session);
         log.info("{}:{} 限制已解除，恢复{}", terminalCode, slot,
@@ -1174,6 +1198,7 @@ public class CdpScrollDriver {
             lastKeywordAt = System.currentTimeMillis();
             lastSwitchAt = System.currentTimeMillis();
             message = "停止下滑 " + (props.getAutoSearchIdleMs() / 60000) + " 分钟没有搜索操作，自动取词续跑：" + word;
+            beginTask();
             recordEvent("自动续跑：" + word);
             pushState(session);
             log.info("{}:{} {}", terminalCode, slot, message);
@@ -1217,13 +1242,67 @@ public class CdpScrollDriver {
         return "y".equals(result);
     }
 
+    /* ================= 任务级执行日志 ================= */
+
+    /** 新开一段任务：一次启动/换词/恢复对应一条 task_runs 记录，事件自动带 task_id。 */
+    private void beginTask() {
+        if (taskRuns == null) {
+            return;
+        }
+        try {
+            taskId = taskRuns.begin(terminalCode, slot, "search".equals(slot) ? "search" : "feed", keyword);
+            taskStartedAt = System.currentTimeMillis();
+        } catch (Exception ex) {
+            taskId = null;
+            taskStartedAt = 0;
+            log.debug("开始任务日志失败: {}", ex.getMessage());
+        }
+    }
+
+    /** 结束当前任务：status = SUCCESS / FAILED / STOPPED；失败时带 TaskErrorType 名称与摘要。 */
+    private void finishTask(String status, String errorType, String errorMessage) {
+        String id = taskId;
+        if (id == null) {
+            return;
+        }
+        taskId = null;
+        taskStartedAt = 0;
+        if (taskRuns == null) {
+            return;
+        }
+        try {
+            taskRuns.finish(terminalCode, slot, id, status, errorType, errorMessage);
+        } catch (Exception ex) {
+            log.debug("收尾任务日志失败: {}", ex.getMessage());
+        }
+    }
+
+    /** 受限类型判定：502 → 网关异常；验证码 URL / 页面文字 → 验证码；其余 → 平台限流。 */
+    private TaskErrorType classifyBlock(CdpSession session, boolean by502) {
+        if (by502) {
+            return TaskErrorType.GATEWAY_502;
+        }
+        if (isBlockedUrl(session.getCurrentUrl())) {
+            return TaskErrorType.CAPTCHA;
+        }
+        String kind = session.evaluate(
+                "(()=>{try{var t=(document.body?document.body.innerText:'').slice(0,2000);"
+                        + "return /验证码|滑块|captcha/i.test(t)?'captcha':'limit'}catch(e){return 'limit'}})()",
+                3000);
+        return "captcha".equals(kind) ? TaskErrorType.CAPTCHA : TaskErrorType.RATE_LIMIT;
+    }
+
     /** 记录状态事件（写库失败不影响驱动）。 */
     private void recordEvent(String reason) {
+        recordEvent(reason, null, null, null);
+    }
+
+    private void recordEvent(String reason, String errorType, Integer httpStatus, Long durationMs) {
         if (eventSink == null) {
             return;
         }
         try {
-            eventSink.record(state.name(), reason, keyword);
+            eventSink.record(state.name(), reason, keyword, taskId, errorType, httpStatus, durationMs);
         } catch (Exception ex) {
             log.debug("驱动事件回调失败: {}", ex.getMessage());
         }

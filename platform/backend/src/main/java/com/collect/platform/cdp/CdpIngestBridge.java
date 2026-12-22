@@ -23,6 +23,8 @@ class CdpIngestBridge {
     private final String collector;
     private final String terminalCode;
     private final String slot;
+    /** 任务级计数累加（没有进行中的任务时内部忽略）。 */
+    private final TaskRunService taskRuns;
     private final Map<String, String> pendingResponses = new ConcurrentHashMap<>();
 
     private volatile String activeKeyword;
@@ -35,12 +37,25 @@ class CdpIngestBridge {
     private volatile long lastIngestAt;
 
     CdpIngestBridge(VideoIngestService ingest, ObjectMapper mapper, String collector, String terminalCode,
-                    String slot) {
+                    String slot, TaskRunService taskRuns) {
         this.ingest = ingest;
         this.mapper = mapper;
         this.collector = collector;
         this.terminalCode = terminalCode;
         this.slot = slot;
+        this.taskRuns = taskRuns;
+    }
+
+    /** 任务级统计口径：valid = dup + inserted + insert_failed；原始量含未通过校验的记录。 */
+    private void reportCounts(int rawDelta, int validDelta, int dupDelta, int insertedDelta, int failedDelta) {
+        if (taskRuns == null) {
+            return;
+        }
+        try {
+            taskRuns.report(terminalCode, slot, rawDelta, validDelta, dupDelta, insertedDelta, failedDelta);
+        } catch (Exception ex) {
+            /* 统计失败不影响采集入库 */
+        }
     }
 
     void responseReceived(String requestId, String url) {
@@ -181,6 +196,8 @@ class CdpIngestBridge {
         mixHitTotal += mixHits;
         aiHitTotal += aiHits;
         droppedTotal += found.size() - qualified.size();
+        // 原始量 = 接口里扫到的全部作品；有效量 = 通过校验并尝试入库的作品
+        reportCounts(found.size(), qualified.size(), 0, 0, 0);
         if (qualified.isEmpty()) {
             emit.accept(Map.of("type", "ingested", "count", 0, "inserted", 0, "total", ingestedTotal,
                     "scanned", found.size(), "mixHits", mixHitTotal, "aiHits", aiHitTotal,
@@ -191,9 +208,12 @@ class CdpIngestBridge {
         try {
             inserted = ingest.save(qualified, collector, url, terminalCode, activeKeyword, slot);
         } catch (Exception ex) {
+            // 符合入库条件但写入失败：计入 insert_failed，保证 valid = dup + inserted + failed
+            reportCounts(0, 0, 0, 0, qualified.size());
             emit.accept(Map.of("type", "error", "message", "入库失败：" + ex.getMessage()));
             return;
         }
+        reportCounts(0, 0, Math.max(0, qualified.size() - inserted), inserted, 0);
         ingestedTotal += inserted;
         if (inserted > 0) {
             lastIngestAt = System.currentTimeMillis();

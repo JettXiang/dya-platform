@@ -384,6 +384,12 @@ export const api = {
   cdpActiveAlerts() {
     return request('/api/v1/cdp/alerts/active')
   },
+  cdpTaskRuns(params) {
+    return request('/api/v1/cdp/task-runs?' + qs(params))
+  },
+  cdpTaskRunSummary(date) {
+    return request('/api/v1/cdp/task-runs/summary?' + qs({ date }))
+  },
   cdpCollectSchedules(terminalId) {
     return request('/api/v1/cdp/schedules?' + qs({ terminalId }))
   },
