@@ -72,8 +72,6 @@ public class DailyReportService {
 
     public Map<String, Object> generateAndStore(LocalDate date, boolean push) {
         Map<String, Object> payload = build(date);
-        boolean exists = !jdbc.queryForList("SELECT 1 FROM daily_reports WHERE report_date = ?",
-                Date.valueOf(date)).isEmpty();
         try {
             jdbc.update("""
                     INSERT INTO daily_reports (report_date, payload, generated_at) VALUES (?,?,NOW(3))
@@ -82,10 +80,22 @@ public class DailyReportService {
         } catch (Exception ex) {
             log.warn("保存每日运行报告失败: {}", ex.getMessage());
         }
-        if (push && !exists) {
+        // 是否推送看通知记录，不看缓存是否存在：提前生成/查看当日缓存不应阻止 00:10 的推送
+        if (push && !reportPushed(date)) {
             pushNotification(date, payload);
         }
         return payload;
+    }
+
+    private boolean reportPushed(LocalDate date) {
+        try {
+            Long n = jdbc.queryForObject(
+                    "SELECT COUNT(*) FROM notifications WHERE kind = 'daily' AND title = ?",
+                    Long.class, "每日运行报告 " + date);
+            return n != null && n > 0;
+        } catch (Exception ex) {
+            return false;
+        }
     }
 
     /* ================= 每日运行报告 ================= */
