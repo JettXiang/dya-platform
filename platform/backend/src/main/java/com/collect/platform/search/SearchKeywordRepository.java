@@ -37,7 +37,8 @@ public class SearchKeywordRepository {
         // 先随机挑词，再只对这 handful 个词做 7 天聚合，避免全表 GROUP BY videos
         return jdbc.queryForList("""
                 WITH pick AS (
-                    SELECT keyword FROM search_keywords WHERE enabled = 1 ORDER BY RAND() LIMIT ?
+                    SELECT keyword FROM search_keywords WHERE enabled = 1
+                    ORDER BY -LOG(1 - RAND()) / GREATEST(weight, 0.05) LIMIT ?
                 )
                 SELECT k.keyword,
                        COALESCE(v.cnt, 0) AS produced
@@ -55,8 +56,9 @@ public class SearchKeywordRepository {
     /** 词库列表：带累计采集量与最近采集时间。 */
     public List<Map<String, Object>> listWithCollected() {
         return jdbc.queryForList("""
-                SELECT k.id, k.keyword, k.source, k.created_by, k.enabled, k.hit_count,
-                       k.first_used_at, k.last_used_at,
+                SELECT k.id, k.keyword, k.source, k.created_by, k.enabled, k.weight, k.low_yield_streak,
+                       k.auto_disabled_at, k.auto_disable_reason,
+                       k.hit_count, k.first_used_at, k.last_used_at,
                        COALESCE(v.collected_total, 0) AS collected_total,
                        v.last_collected_at
                 FROM search_keywords k
@@ -91,7 +93,13 @@ public class SearchKeywordRepository {
     }
 
     public void updateKeyword(long id, String keyword, int enabled) {
-        jdbc.update("UPDATE search_keywords SET keyword = ?, enabled = ? WHERE id = ?", keyword, enabled, id);
+        jdbc.update("""
+                UPDATE search_keywords SET keyword = ?, enabled = ?,
+                       low_yield_streak = CASE WHEN ? = 1 THEN 0 ELSE low_yield_streak END,
+                       auto_disabled_at = CASE WHEN ? = 1 THEN NULL ELSE auto_disabled_at END,
+                       auto_disable_reason = CASE WHEN ? = 1 THEN NULL ELSE auto_disable_reason END
+                WHERE id = ?
+                """, keyword, enabled, enabled, enabled, enabled, id);
     }
 
     public void deleteKeyword(long id) {
@@ -141,7 +149,8 @@ public class SearchKeywordRepository {
         jdbc.update("""
                 INSERT INTO search_keywords (keyword, source, created_by, hit_count, enabled, created_at)
                 VALUES (?, 'manual', ?, 0, 1, NOW(3))
-                ON DUPLICATE KEY UPDATE enabled = 1
+                ON DUPLICATE KEY UPDATE enabled = 1, low_yield_streak = 0,
+                  auto_disabled_at = NULL, auto_disable_reason = NULL
                 """, keyword, code);
     }
 

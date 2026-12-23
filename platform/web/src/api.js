@@ -459,5 +459,29 @@ export const api = {
   },
   authorUploadHistory(limit) {
     return request('/api/v1/author-uploads/history?' + qs({ limit }))
+  },
+  qualityCandidateSummary() {
+    return request('/api/v1/quality/candidates/summary')
+  },
+  qualityCandidates(params) {
+    return request('/api/v1/quality/candidates?' + qs(params))
+  },
+  spotChecks(date) {
+    return request('/api/v1/quality/spot-checks?' + qs({ date }))
+  },
+  generateSpotChecks(date) {
+    return request('/api/v1/quality/spot-checks/generate?' + qs({ date }), { method: 'POST' })
+  },
+  reviewSpotCheck(id, body) {
+    return request('/api/v1/quality/spot-checks/' + id + '/review', {
+      method: 'POST',
+      body: JSON.stringify(body)
+    })
+  },
+  qualityKeywords() {
+    return request('/api/v1/quality/keywords')
+  },
+  recalculateKeywords() {
+    return request('/api/v1/quality/keywords/recalculate', { method: 'POST' })
   }
 }

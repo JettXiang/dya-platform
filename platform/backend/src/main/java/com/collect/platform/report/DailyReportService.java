@@ -32,6 +32,20 @@ public class DailyReportService {
     private static final Logger log = LoggerFactory.getLogger(DailyReportService.class);
     private static final ZoneId ZONE = ZoneId.of("Asia/Shanghai");
 
+    /**
+     * 主题相关（规则估算）：官方 AI 声明 / 标题或合集含核心短剧词 / AI 信号 + 短剧形态，且不含非短剧负向词。
+     * 与 VideoIngestService.judge() 收紧后的准入规则保持一致。
+     */
+    private static final String THEME_OK_EXPR = """
+            ((aigc_label_type = 1 OR has_ai = 1
+              OR COALESCE(title, '') REGEXP 'ai短剧|ai漫剧|ai微短剧|ai剧集|ai剧场|ai爽剧|aigc短剧|aigc漫剧|ai原创短剧'
+              OR COALESCE(mix_name, '') REGEXP 'ai短剧|ai漫剧|ai微短剧|ai剧集|ai剧场|ai爽剧|aigc短剧|aigc漫剧|ai原创短剧'
+              OR (COALESCE(ai_signal, 0) = 1 AND (mix_id IS NOT NULL OR mix_name IS NOT NULL
+                  OR COALESCE(title, '') REGEXP '第[ ]*[0-9一二三四五六七八九十百千零两]+[ ]*集|合集|全集|大结局|更新至|连载|ep[ ]*[0-9]+')))
+             AND NOT (CONCAT_WS(' ', COALESCE(title, ''), COALESCE(mix_name, ''))
+                      REGEXP '教程|教学|拆解|全流程|测评|实测|平替|提示词|工作流|推广|代充|科普|综艺|vlog|成长日记|从0到1|说唱|变现|引流|带货|招募|培训|广告|解说|讲剧|拉片|沙雕|吐槽|混剪|搬运|reaction|预告|花絮|ai图片|ai舞蹈|ai音乐|ai写真|ai换脸|ai配音|ai数字人|ai绘画|ai工具|ai教程|ai特效'))
+            """;
+
     private final JdbcTemplate jdbc;
     private final ObjectMapper mapper;
     private final NotificationRepository notifications;
@@ -127,7 +141,10 @@ public class DailyReportService {
         Map<String, Object> video = jdbc.queryForMap("""
                 SELECT COUNT(*) AS videos, COUNT(DISTINCT author_sec_uid) AS authors,
                        COALESCE(SUM(keyword_hit = 1), 0) AS hit,
-                       COALESCE(SUM(keyword_hit IS NOT NULL), 0) AS tagged
+                       COALESCE(SUM(keyword_hit IS NOT NULL), 0) AS tagged,
+                       COALESCE(SUM(
+                """ + THEME_OK_EXPR + """
+                       ), 0) AS theme_ok
                 FROM videos WHERE collected_at >= ? AND collected_at < ?
                 """, from, to);
 
@@ -249,6 +266,8 @@ public class DailyReportService {
         ops.put("deployments", deployments);
 
         Map<String, Object> quality = new LinkedHashMap<>();
+        quality.put("filter_pass_rate", pct(valid, raw));
+        quality.put("theme_accuracy_rate", pct(num(video.get("theme_ok")), num(video.get("videos"))));
         quality.put("dup_rate", pct(dup, valid));
         quality.put("keyword_hit_rate", pct(num(video.get("hit")), num(video.get("tagged"))));
         quality.put("tagged", num(video.get("tagged")));
@@ -259,7 +278,7 @@ public class DailyReportService {
         out.put("terminals", terminalRows);
         out.put("quality", quality);
         out.put("ops", ops);
-        out.put("metrics_note", "口径：成功入库 = videos 表实际入库数；有效 = 重复 + 入库 + 写入失败；原始/重复/写入失败 = 任务日志汇总；成功率 = 成功 ÷ 已结束任务；在线率 = 在线采样 ÷ 总采样（与任务运行时长分开统计）");
+        out.put("metrics_note", "口径：成功入库 = videos 表实际入库数；有效 = 重复 + 入库 + 写入失败；原始/重复/写入失败 = 任务日志汇总；成功率 = 成功 ÷ 已结束任务；过滤通过率 = 有效 ÷ 原始（只代表规则过滤通过比例，不等于主题准确）；主题准确率 = 按收紧后的短剧判定规则（官方 AI 声明 / 核心短剧词 / AI 信号 + 短剧形态，排除教程广告等）估算的入库主题相关占比，2026-12-23 新口径起生效；在线率 = 在线采样 ÷ 总采样（与任务运行时长分开统计）");
         return out;
     }
 
@@ -378,7 +397,10 @@ public class DailyReportService {
         String videoSql = """
                 SELECT COUNT(*) AS videos, COUNT(DISTINCT author_sec_uid) AS authors,
                        COALESCE(SUM(keyword_hit = 1), 0) AS hit,
-                       COALESCE(SUM(keyword_hit IS NOT NULL), 0) AS tagged
+                       COALESCE(SUM(keyword_hit IS NOT NULL), 0) AS tagged,
+                       COALESCE(SUM(
+                """ + THEME_OK_EXPR + """
+                       ), 0) AS theme_ok
                 FROM videos WHERE collected_at >= ? AND collected_at < ?
                 """ + (onlyTerminal ? " AND terminal_code = ? " : "");
         Map<String, Object> video = onlyTerminal
@@ -407,7 +429,8 @@ public class DailyReportService {
         m.put("dup", dup);
         m.put("inserted", inserted);
         m.put("insert_failed", insertFailed);
-        m.put("quality_rate", pct(valid, raw));
+        m.put("filter_pass_rate", pct(valid, raw));
+        m.put("theme_accuracy_rate", pct(num(video.get("theme_ok")), num(video.get("videos"))));
         m.put("dup_rate", pct(dup, valid));
         m.put("running_hours", Math.round(hours * 100) / 100.0);
         m.put("inserted_per_hour", hours > 0 ? Math.round(inserted / hours * 10) / 10.0 : null);

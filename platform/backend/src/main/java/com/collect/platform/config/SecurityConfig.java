@@ -76,6 +76,7 @@ public class SecurityConfig {
                         .requestMatchers(HttpMethod.POST, "/api/v1/batches/**").hasAnyRole("ADMIN", "UPLOADER")
                         .requestMatchers(HttpMethod.POST, "/api/v1/videos/upload").hasAnyRole("ADMIN", "UPLOADER")
                         .requestMatchers("/actuator/**").hasAnyRole("ADMIN", "UPLOADER")
+                        .requestMatchers("/api/v1/quality/**").hasAnyRole("ADMIN", "REVIEWER")
                         .anyRequest().authenticated())
                 // 未认证统一返回 401（而不是 Spring 默认的 403），前端据此清理会话并回到登录页
                 .exceptionHandling(ex -> ex

@@ -16,6 +16,7 @@ import Batches from './views/Batches.vue'
 import Chain from './views/Chain.vue'
 import Anomalies from './views/Anomalies.vue'
 import KeywordInsights from './views/KeywordInsights.vue'
+import QualityGovernance from './views/QualityGovernance.vue'
 import Developer from './views/Developer.vue'
 import Fallback from './views/Fallback.vue'
 import Admin from './views/Admin.vue'
@@ -42,6 +43,7 @@ const views = {
   chain: markRaw(Chain),
   anomalies: markRaw(Anomalies),
   keyword: markRaw(KeywordInsights),
+  quality: markRaw(QualityGovernance),
   developer: markRaw(Developer),
   fallback: markRaw(Fallback),
   admin: markRaw(Admin)
@@ -62,7 +64,7 @@ const navGroups = computed(() => {
     : role === 'uploader'
       ? new Set(['daily', 'notifications', 'videos', 'uploads', 'batches', 'chain'])
       : role === 'reviewer'
-        ? new Set(['daily', 'notifications', 'videos', 'batches', 'chain', 'anomalies'])
+        ? new Set(['daily', 'notifications', 'videos', 'batches', 'chain', 'anomalies', 'quality'])
         : null
 
   const groups = [
@@ -95,7 +97,8 @@ const navGroups = computed(() => {
         { key: 'batches', label: '批次中心' },
         { key: 'chain', label: '批次链路' },
         { key: 'anomalies', label: '异常' },
-        { key: 'keyword', label: '关键词分析' }
+        { key: 'keyword', label: '关键词分析' },
+        { key: 'quality', label: '质量治理' }
       ]
     },
     {
@@ -137,6 +140,7 @@ const pageDesc = {
   chain: '分片上传、服务端回执与状态流转',
   anomalies: '采集异常、阻断项与处理建议',
   keyword: '采集词周报：产量、去重、衍生建议与词库维护',
+  quality: '候选池转正、每日人工抽检与选词权重治理',
   developer: '只读传输参数，供联调比对',
   fallback: '人工兜底补传入口（当前未开放）',
   admin: '账号、角色、密码与启用状态'
@@ -245,6 +249,7 @@ const ICON_PATHS = {
   chain: '<circle cx="3.5" cy="8" r="1.6"/><circle cx="12.5" cy="8" r="1.6"/><path d="M5.1 8h5.8"/>',
   anomalies: '<path d="M8 2.6 14 13H2z"/><path d="M8 6.5v3M8 11.3v.2"/>',
   keyword: '<path d="M2.4 13.2V9M6.2 13.2V5.4M10 13.2V7.6M13.8 13.2V3"/>',
+  quality: '<path d="M8 2.4 13.4 5v4.2c0 2.3-2.2 3.9-5.4 4.4-3.2-.5-5.4-2.1-5.4-4.4V5z"/><path d="m5.6 8 1.8 1.8 3-3.4"/>',
   developer: '<path d="M5.4 5 2.6 8l2.8 3M10.6 5l2.8 3-2.8 3"/>',
   fallback: '<path d="M8 2.4 13.4 5v4.2c0 2.3-2.2 3.9-5.4 4.4-3.2-.5-5.4-2.1-5.4-4.4V5z"/>',
   admin: '<circle cx="8" cy="5.6" r="2.4"/><path d="M3.4 13c.6-2.3 2.4-3.5 4.6-3.5s4 1.2 4.6 3.5"/>'

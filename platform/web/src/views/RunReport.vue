@@ -50,7 +50,8 @@ const nightRows = computed(() => {
     ['有效数据', 'valid', ''],
     ['重复', 'dup', ''],
     ['成功入库', 'inserted', ''],
-    ['数据质量合格率（有效/原始）', 'quality_rate', '%'],
+    ['过滤通过率（有效/原始）', 'filter_pass_rate', '%'],
+    ['主题准确率（规则估算）', 'theme_accuracy_rate', '%'],
     ['重复率（重复/有效）', 'dup_rate', '%'],
     ['有效任务运行时长', 'running_hours', ' h'],
     ['单位时间有效产出（入库/运行小时）', 'inserted_per_hour', ' 条/h'],
@@ -171,6 +172,8 @@ onMounted(() => load())
       <div class="minor-strip">
         <div class="minor"><div class="minor-value">{{ output.videos ?? 0 }}</div><div class="minor-label">入库视频</div></div>
         <div class="minor"><div class="minor-value">{{ output.authors ?? 0 }}</div><div class="minor-label">去重作者</div></div>
+        <div class="minor"><div class="minor-value">{{ pctText(quality.filter_pass_rate) }}</div><div class="minor-label">过滤通过率</div></div>
+        <div class="minor"><div class="minor-value">{{ pctText(quality.theme_accuracy_rate) }}</div><div class="minor-label">主题准确率</div></div>
         <div class="minor"><div class="minor-value">{{ pctText(quality.dup_rate) }}</div><div class="minor-label">重复率</div></div>
         <div class="minor"><div class="minor-value">{{ pctText(quality.keyword_hit_rate) }}</div><div class="minor-label">关键词命中率</div></div>
       </div>
