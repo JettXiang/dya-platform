@@ -51,6 +51,17 @@ app:
   experiment:
     # 夜间试点/值守节点终端编码（实验号新电脑）
     terminal-code: ${EXPERIMENT_TERMINAL_CODE:INTERN01 实验号}
+  quality:
+    # 每日质量巡检（候选池积压/滞留、昨日抽检覆盖率、关键词异常）；只告警不自动处置
+    inspection:
+      cron: ${QUALITY_INSPECTION_CRON:0 30 8 * * *}
+      zone: Asia/Shanghai
+      pending-threshold: ${QUALITY_INSPECTION_PENDING_THRESHOLD:50}
+      near-promote-score: 50
+      near-promote-days: ${QUALITY_INSPECTION_NEAR_PROMOTE_DAYS:2}
+      low-weight-threshold: 0.5
+      near-disable-streak: 2
+      sample-target: 50
   audit:
     # G03 P1：必须落在宿主机持久卷（不要用容器临时目录）
     fallback-dir: ${AUDIT_FALLBACK_DIR:./data/audit-fallback}

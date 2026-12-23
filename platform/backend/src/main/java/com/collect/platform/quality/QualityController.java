@@ -22,13 +22,16 @@ public class QualityController {
     private final CandidatePoolService candidatePoolService;
     private final SpotCheckService spotCheckService;
     private final KeywordGovernanceService keywordGovernanceService;
+    private final QualityInspectionService qualityInspectionService;
 
     public QualityController(CandidatePoolService candidatePoolService,
                              SpotCheckService spotCheckService,
-                             KeywordGovernanceService keywordGovernanceService) {
+                             KeywordGovernanceService keywordGovernanceService,
+                             QualityInspectionService qualityInspectionService) {
         this.candidatePoolService = candidatePoolService;
         this.spotCheckService = spotCheckService;
         this.keywordGovernanceService = keywordGovernanceService;
+        this.qualityInspectionService = qualityInspectionService;
     }
 
     @GetMapping("/candidates/summary")
@@ -71,6 +74,17 @@ public class QualityController {
     @Audited("重算选词权重")
     public Result<Map<String, Object>> recalculateKeywords() {
         return Result.ok(keywordGovernanceService.recalculate());
+    }
+
+    @GetMapping("/inspections")
+    public Result<List<Map<String, Object>>> inspections(@RequestParam(required = false, defaultValue = "14") int limit) {
+        return Result.ok(qualityInspectionService.list(limit));
+    }
+
+    @PostMapping("/inspections/run")
+    @Audited("执行质量巡检")
+    public Result<Map<String, Object>> runInspection() {
+        return Result.ok(qualityInspectionService.run("manual"));
     }
 
     private static LocalDate parseDate(String date) {

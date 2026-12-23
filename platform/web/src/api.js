@@ -483,5 +483,11 @@ export const api = {
   },
   recalculateKeywords() {
     return request('/api/v1/quality/keywords/recalculate', { method: 'POST' })
+  },
+  qualityInspections(limit = 14) {
+    return request('/api/v1/quality/inspections?' + qs({ limit }))
+  },
+  runQualityInspection() {
+    return request('/api/v1/quality/inspections/run', { method: 'POST' })
   }
 }

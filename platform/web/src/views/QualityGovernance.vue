@@ -173,15 +173,77 @@ function hideBroken(e) {
   e.target.style.display = 'none'
 }
 
+/* ============ 每日巡检 ============ */
+const inspLoading = ref(false)
+const inspRunning = ref(false)
+const inspections = ref([])
+const latestInspection = computed(() => inspections.value[0] || null)
+const inspMetrics = computed(() => {
+  const m = (latestInspection.value && latestInspection.value.metrics) || {}
+  return {
+    candidates: m.candidates || {},
+    spot: m.spot_check || {},
+    keywords: m.keywords || {}
+  }
+})
+
+async function loadInspections() {
+  inspLoading.value = true
+  try {
+    const r = await api.qualityInspections(14)
+    inspections.value = (r && r.data) || []
+  } catch (e) {
+    ElMessage.error(e.message)
+  } finally {
+    inspLoading.value = false
+  }
+}
+async function runInspection() {
+  inspRunning.value = true
+  try {
+    const r = await api.runQualityInspection()
+    const d = (r && r.data) || {}
+    ElMessage.success(Number(d.alert_count) > 0 ? `巡检完成：发现 ${d.alert_count} 项异常` : '巡检完成：未发现异常')
+    await loadInspections()
+  } catch (e) {
+    ElMessage.error(e.message)
+  } finally {
+    inspRunning.value = false
+  }
+}
+function inspAlertType(sev) {
+  return sev === 'P0' || sev === 'P1' ? 'error' : sev === 'P2' ? 'warning' : 'info'
+}
+function inspStatusType(s) {
+  return s === 'OK' ? 'success' : 'warning'
+}
+function inspStatusText(s) {
+  return s === 'OK' ? '正常' : '有异常'
+}
+function triggerText(t) {
+  return t === 'schedule' ? '自动' : '手动'
+}
+
 watch(tab, (t) => {
   if (t === 'spot' && !spotLoaded.value) loadSpotChecks()
   if (t === 'keywords' && !kwLoaded.value) loadKeywords()
+  if (t === 'inspection' && inspections.value.length === 0) loadInspections()
 })
-onMounted(() => loadCandidates())
+onMounted(() => {
+  loadCandidates()
+  loadInspections()
+})
 </script>
 
 <template>
   <div class="quality">
+    <el-alert v-if="latestInspection && Number(latestInspection.alert_count) > 0"
+              type="warning" show-icon :closable="false" class="insp-banner">
+      <template #title>
+        最近巡检（{{ latestInspection.inspect_date }}）发现 {{ latestInspection.alert_count }} 项异常：
+        <el-button link type="primary" @click="tab = 'inspection'">查看详情</el-button>
+      </template>
+    </el-alert>
     <el-tabs v-model="tab">
       <el-tab-pane label="候选池" name="candidates">
         <div class="dya-card">
@@ -398,12 +460,74 @@ onMounted(() => loadCandidates())
           </el-table>
         </div>
       </el-tab-pane>
+
+      <el-tab-pane label="每日巡检" name="inspection">
+        <div class="dya-card">
+          <div class="card-head">
+            <div>
+              <div class="card-eyebrow">DAILY QUALITY INSPECTION</div>
+              <div class="card-title">每日质量巡检（每天 08:30 自动执行，仅告警不自动处置）</div>
+            </div>
+            <div class="card-actions">
+              <el-button type="primary" :loading="inspRunning" @click="runInspection">立即巡检</el-button>
+              <el-button plain :loading="inspLoading" @click="loadInspections">刷新</el-button>
+            </div>
+          </div>
+          <template v-if="latestInspection">
+            <div class="insp-meta">
+              <span>巡检日期：<strong>{{ latestInspection.inspect_date }}</strong></span>
+              <el-tag size="small" :type="inspStatusType(latestInspection.status)">{{ inspStatusText(latestInspection.status) }}</el-tag>
+              <span>异常项：{{ latestInspection.alert_count }}</span>
+              <span>触发：{{ triggerText(latestInspection.triggered_by) }}</span>
+              <span>生成时间：{{ latestInspection.generated_at }}</span>
+            </div>
+            <div class="dya-note" style="margin: 8px 0 14px">{{ latestInspection.summary }}</div>
+            <template v-if="latestInspection.alerts && latestInspection.alerts.length">
+              <el-alert v-for="a in latestInspection.alerts" :key="a.key" :type="inspAlertType(a.severity)"
+                        :title="a.title + '（' + a.severity + '）'" :description="a.message"
+                        show-icon :closable="false" class="insp-alert" />
+            </template>
+            <div class="stat-row cols4" style="margin-top: 14px">
+              <div class="stat"><div class="stat-k">候选待转正</div><div class="stat-v">{{ inspMetrics.candidates.pending ?? 0 }}</div></div>
+              <div class="stat"><div class="stat-k">50分以上滞留</div><div class="stat-v">{{ inspMetrics.candidates.stale_near_promote ?? 0 }}</div></div>
+              <div class="stat"><div class="stat-k">昨日抽检生成</div><div class="stat-v">{{ inspMetrics.spot.total ?? 0 }}/{{ inspMetrics.spot.sample_target ?? 50 }}</div></div>
+              <div class="stat"><div class="stat-k">昨日已检 / 待检</div><div class="stat-v">{{ inspMetrics.spot.checked ?? 0 }} / {{ inspMetrics.spot.pending ?? 0 }}</div></div>
+            </div>
+            <div class="stat-row cols4" style="margin-top: 12px">
+              <div class="stat"><div class="stat-k">昨日人工准确率</div><div class="stat-v">{{ pct(inspMetrics.spot.accuracy_rate) }}</div></div>
+              <div class="stat"><div class="stat-k">近24h自动停用词</div><div class="stat-v">{{ inspMetrics.keywords.auto_disabled_24h ?? 0 }}</div></div>
+              <div class="stat"><div class="stat-k">连续低产待停用词</div><div class="stat-v">{{ inspMetrics.keywords.near_disable ?? 0 }}</div></div>
+              <div class="stat"><div class="stat-k">低权重词（≤{{ inspMetrics.keywords.low_weight_threshold ?? 0.5 }}）</div><div class="stat-v">{{ inspMetrics.keywords.low_weight ?? 0 }}</div></div>
+            </div>
+          </template>
+          <el-empty v-else description="暂无巡检记录，可点击「立即巡检」生成" :image-size="60" />
+          <div class="card-eyebrow" style="margin-top: 20px">巡检历史</div>
+          <el-table :data="inspections" v-loading="inspLoading" class="dya-table" size="small" max-height="360" empty-text="暂无历史巡检">
+            <el-table-column prop="inspect_date" label="巡检日期" width="110" />
+            <el-table-column label="结果" width="90">
+              <template #default="{ row }">
+                <el-tag size="small" :type="inspStatusType(row.status)">{{ inspStatusText(row.status) }}</el-tag>
+              </template>
+            </el-table-column>
+            <el-table-column prop="alert_count" label="异常项" width="80" />
+            <el-table-column prop="summary" label="巡检摘要" min-width="320" />
+            <el-table-column label="触发" width="70">
+              <template #default="{ row }">{{ triggerText(row.triggered_by) }}</template>
+            </el-table-column>
+            <el-table-column prop="generated_at" label="生成时间" width="155" />
+          </el-table>
+        </div>
+      </el-tab-pane>
     </el-tabs>
   </div>
 </template>
 
 <style scoped>
 .stat-row { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 12px; }
+.stat-row.cols4 { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+.insp-banner { margin-bottom: 12px; }
+.insp-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 16px; font-size: 13px; color: var(--dya-ink); }
+.insp-alert { margin-bottom: 8px; }
 .stat { background: #faf8f4; border: 1px solid #f1ece5; border-radius: 10px; padding: 12px 14px; }
 .stat-k { font-size: 11px; color: var(--dya-muted); margin-bottom: 6px; }
 .stat-v { font-size: 22px; font-weight: 700; color: var(--dya-ink); }
