@@ -260,7 +260,7 @@ public class DailyReportService {
             String body = "入库 " + output.get("inserted") + " 条（有效 " + output.get("valid")
                     + "、重复 " + output.get("dup") + "），任务 " + stability.get("tasks")
                     + " 个、成功率 " + stability.get("success_rate") + "%。详情见「运行日报」。";
-            notifications.insert(adminId(), "all", null, "report", "每日运行报告 " + date, body, 0);
+            notifications.insert(adminId(), "all", null, "daily", "每日运行报告 " + date, body, 0);
         } catch (Exception ex) {
             log.debug("推送每日报告通知失败: {}", ex.getMessage());
         }

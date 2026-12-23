@@ -3,6 +3,7 @@ package com.collect.platform.cdp.schedule;
 import org.springframework.stereotype.Service;
 
 import java.time.DayOfWeek;
+import java.time.LocalDateTime;
 import java.time.LocalTime;
 import java.util.List;
 import java.util.Map;
@@ -62,6 +63,30 @@ public class CollectScheduleService {
 
     public void delete(long id) {
         repo.delete(id);
+    }
+
+    /**
+     * 自动续跑是否允许：没有排班规则时沿用旧行为放行；有规则时必须启用且当前在窗口内，
+     * 避免窗口结束后 search 驱动仍然自动续跑、然后被调度器立刻停掉的空转循环。
+     */
+    public boolean autoResumeAllowed(String terminalCode, String slot) {
+        try {
+            Map<String, Object> rule = repo.find(terminalCode, slot);
+            if (rule == null) {
+                return true;
+            }
+            Object en = rule.get("enabled");
+            boolean enabled = en instanceof Boolean b ? b
+                    : en instanceof Number n ? n.intValue() == 1
+                    : "1".equals(String.valueOf(en)) || "true".equalsIgnoreCase(String.valueOf(en));
+            if (!enabled) {
+                return false;
+            }
+            LocalDateTime now = LocalDateTime.now();
+            return inWindow(rule, now.getDayOfWeek(), now.toLocalTime());
+        } catch (Exception ex) {
+            return true;
+        }
     }
 
     /** 当前时间是否落在规则窗口内；跨天规则（如 22:00-02:00）按「开始日」判断星期。 */

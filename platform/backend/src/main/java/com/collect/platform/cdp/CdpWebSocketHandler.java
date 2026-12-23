@@ -2,6 +2,7 @@ package com.collect.platform.cdp;
 
 import com.collect.platform.cdp.driver.CdpDriverProperties;
 import com.collect.platform.cdp.driver.CdpScrollDriver;
+import com.collect.platform.cdp.schedule.CollectScheduleService;
 import com.collect.platform.search.SearchKeywordService;
 import com.collect.platform.video.VideoIngestService;
 import com.fasterxml.jackson.databind.JsonNode;
@@ -45,6 +46,7 @@ public class CdpWebSocketHandler extends TextWebSocketHandler {
     private final CdpDriverEventRepository driverEvents;
     private final TaskRunService taskRuns;
     private final AccountBreakerService accountBreakers;
+    private final CollectScheduleService scheduleService;
     /** B 类有限自动恢复：同一槽位每小时最多自动重建会话次数，超限暂停等人工（与 10/30/60 秒退避配合）。 */
     private static final int MAX_REBUILDS_PER_HOUR = 12;
     private final Map<String, java.util.ArrayDeque<Long>> rebuildTimes = new ConcurrentHashMap<>();
@@ -62,7 +64,7 @@ public class CdpWebSocketHandler extends TextWebSocketHandler {
                                VideoIngestService ingest, ObjectMapper mapper,
                                CdpDriverProperties driverProps, SearchKeywordService keywords,
                                CdpDriverEventRepository driverEvents, TaskRunService taskRuns,
-                               AccountBreakerService accountBreakers) {
+                               AccountBreakerService accountBreakers, CollectScheduleService scheduleService) {
         this.cdpClient = cdpClient;
         this.terminals = terminals;
         this.ingest = ingest;
@@ -72,6 +74,7 @@ public class CdpWebSocketHandler extends TextWebSocketHandler {
         this.driverEvents = driverEvents;
         this.taskRuns = taskRuns;
         this.accountBreakers = accountBreakers;
+        this.scheduleService = scheduleService;
         reaper.scheduleWithFixedDelay(this::reapIdleSlots, 60, 60, TimeUnit.SECONDS);
     }
 
@@ -232,6 +235,7 @@ public class CdpWebSocketHandler extends TextWebSocketHandler {
             if (rt.driver == null) {
                 rt.driver = new CdpScrollDriver(terminalId, slot, collector, driverProps, keywords, taskRuns,
                         accountBreakers::isTripped,
+                        () -> scheduleService == null || scheduleService.autoResumeAllowed(terminalId, slot),
                         () -> ensureDriverSession(rt, terminalId, slot),
                         (state, reason, keyword, taskId, errorType, httpStatus, durationMs) -> {
                             try {

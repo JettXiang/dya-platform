@@ -53,6 +53,8 @@ public class CdpScrollDriver {
     private final TaskRunService taskRuns;
     /** 账号级熔断判定：命中时不允许启动/自动续跑（次日自动恢复或管理员解除）。 */
     private final java.util.function.Predicate<String> breakerTripped;
+    /** 自动续跑是否在当前排班窗口内（窗口外不自动续跑，避免空转抖动）。 */
+    private final java.util.function.BooleanSupplier resumeWindowOpen;
     /** 当前进行中任务的 task_id（无任务时为 null），事件记录自动带上。 */
     private volatile String taskId;
     private volatile long taskStartedAt;
@@ -101,6 +103,7 @@ public class CdpScrollDriver {
     public CdpScrollDriver(String terminalCode, String slot, String collectorCode,
                            CdpDriverProperties props, SearchKeywordService keywords, TaskRunService taskRuns,
                            java.util.function.Predicate<String> breakerTripped,
+                           java.util.function.BooleanSupplier resumeWindowOpen,
                            Supplier<CdpSession> sessionSupplier, DriverEventSink eventSink) {
         this.terminalCode = terminalCode;
         this.slot = slot;
@@ -109,6 +112,7 @@ public class CdpScrollDriver {
         this.keywords = keywords;
         this.taskRuns = taskRuns;
         this.breakerTripped = breakerTripped;
+        this.resumeWindowOpen = resumeWindowOpen;
         this.sessionSupplier = sessionSupplier;
         this.eventSink = eventSink;
         this.scheduler = Executors.newSingleThreadScheduledExecutor(r -> {
@@ -1177,6 +1181,10 @@ public class CdpScrollDriver {
     /** 搜索停止后 3 分钟没有任何搜索操作，自动取词继续；精选不自动起。手动模式不自动续跑。 */
     private long autoResumeIfIdle() {
         if (!"search".equals(slot) || props.getAutoSearchIdleMs() <= 0 || isManualMode()) {
+            return 30000;
+        }
+        // 排班规则窗口外不自动续跑（例如夜间试点 02:00 结束后保持停止，等次日窗口再起）
+        if (resumeWindowOpen != null && !resumeWindowOpen.getAsBoolean()) {
             return 30000;
         }
         // 账号级熔断期间不自动续跑
