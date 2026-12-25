@@ -75,18 +75,18 @@ app:
     driver:
       # 下滑循环下沉到后端的总开关
       enabled: ${CDP_DRIVER_ENABLED:true}
-      feed-interval-ms: 1800
-      # 搜索页基准间隔：7 秒起步，自适应上限 12 秒，配合抖动避免固定节奏触发风控
-      search-base-interval-ms: 7000
-      search-max-interval-ms: 12000
+      # 降频恢复：精选 1.8→2.4 秒/屏，搜索 7→10 秒起步、上限 12→18 秒/屏
+      feed-interval-ms: 2400
+      search-base-interval-ms: 10000
+      search-max-interval-ms: 18000
       search-max-duration-ms: 240000
       switch-search-after: 20
       switch-feed-after: 40
       switch-cooldown-ms: 360000
       no-progress-rotate-ms: 60000
-      # 自动模式换词前休息 5~8 分钟，降低搜索风控（手动模式不受限）
-      search-switch-rest-min-ms: 300000
-      search-switch-rest-max-ms: 480000
+      # 自动模式换词前休息 8~12 分钟（降频恢复），降低搜索风控（手动模式不受限）
+      search-switch-rest-min-ms: 480000
+      search-switch-rest-max-ms: 720000
       auto-search-idle-ms: 240000
       # 命中 502/验证码/限流后的冷却退避：首次 15 分钟、连续命中翻倍、当天 3 次暂停到次日；恢复后降速 10 分钟
       block-backoff-start-ms: 900000

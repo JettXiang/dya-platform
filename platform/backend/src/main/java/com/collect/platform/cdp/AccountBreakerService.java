@@ -1,5 +1,6 @@
 package com.collect.platform.cdp;
 
+import com.collect.platform.notify.NotificationRepository;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
 
@@ -17,9 +18,11 @@ public class AccountBreakerService {
     public static final int TRIP_THRESHOLD = 2;
 
     private final JdbcTemplate jdbc;
+    private final NotificationRepository notifications;
 
-    public AccountBreakerService(JdbcTemplate jdbc) {
+    public AccountBreakerService(JdbcTemplate jdbc, NotificationRepository notifications) {
         this.jdbc = jdbc;
+        this.notifications = notifications;
     }
 
     public boolean isTripped(String terminalCode) {
@@ -49,13 +52,21 @@ public class AccountBreakerService {
         }
     }
 
+    /**
+     * 昨天是否真正发生过受限（达到熔断阈值的限流/验证码/502 事件）。
+     * 不能直接查 account_breakers：降级当天写入的「连续 2 天受限」记录会让次日继续命中，
+     * 导致账号永久停留在只养号状态。
+     */
     public boolean trippedYesterday(String terminalCode) {
         try {
             Integer n = jdbc.queryForObject("""
-                    SELECT COUNT(*) FROM account_breakers
-                    WHERE terminal_code = ? AND breaker_date = DATE_SUB(CURDATE(), INTERVAL 1 DAY)
+                    SELECT COUNT(*) FROM cdp_driver_events
+                    WHERE terminal_code = ? AND state = 'PAUSED_BLOCKED'
+                      AND error_type IN ('GATEWAY_502','RATE_LIMIT','CAPTCHA')
+                      AND created_at >= DATE_SUB(CURDATE(), INTERVAL 1 DAY)
+                      AND created_at < CURDATE()
                     """, Integer.class, terminalCode);
-            return n != null && n > 0;
+            return n != null && n >= TRIP_THRESHOLD;
         } catch (Exception ex) {
             return false;
         }
@@ -77,10 +88,17 @@ public class AccountBreakerService {
     }
 
     public void release(String terminalCode) {
-        jdbc.update("""
+        int n = jdbc.update("""
                 UPDATE account_breakers SET released_at = NOW(3)
                 WHERE terminal_code = ? AND breaker_date = CURDATE() AND released_at IS NULL
                 """, terminalCode);
+        if (n > 0 && notifications != null) {
+            try {
+                notifications.recoverAlert("account_breaker:" + terminalCode);
+            } catch (Exception ignore) {
+                // 告警恢复失败不影响熔断解除
+            }
+        }
     }
 
     public List<Map<String, Object>> listToday() {
